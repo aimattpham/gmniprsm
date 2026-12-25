@@ -6,20 +6,25 @@ import {
   Briefcase,
   ChevronRight,
   Code2,
+  Cpu,
+  Download,
   Film,
   Flame,
   FolderKanban,
   History,
   LayoutDashboard,
   Lock,
+  LogOut,
   Mic,
   PanelLeftClose,
   PanelLeftOpen,
   Search,
+  ShieldCheck,
   Sparkles,
   Type,
   Loader2,
   Unlock,
+  Upload,
   Volume2,
   VolumeX,
   Wrench,
@@ -47,6 +52,13 @@ interface StudioShellProps {
   strictProgression: boolean;
   macSkipForward: boolean;
   onToggleMacSkipForward: () => void;
+  safeMode: boolean;
+  onToggleSafeMode: () => void;
+  hostedWeb: boolean;
+  onExportProgress: () => void;
+  onImportProgressFile: (file: File) => void;
+  passcodeRequired?: boolean;
+  onLogout?: () => void;
   lockedViews: StudioView[];
   children: React.ReactNode;
 }
@@ -131,10 +143,18 @@ export const StudioShell: React.FC<StudioShellProps> = ({
   platformMode,
   macSkipForward,
   onToggleMacSkipForward,
+  safeMode,
+  onToggleSafeMode,
+  hostedWeb,
+  onExportProgress,
+  onImportProgressFile,
+  passcodeRequired = false,
+  onLogout,
   lockedViews,
   children,
 }) => {
   const isCertified = hireabilityScore === 100;
+  const importInputRef = useRef<HTMLInputElement | null>(null);
   const [voiceState, setVoiceState] = useState<VoicePlayerState>(() => neuralVoice.getState());
   useEffect(() => neuralVoice.subscribe(setVoiceState), []);
 
@@ -394,6 +414,37 @@ export const StudioShell: React.FC<StudioShellProps> = ({
                     : ''}
                 </span>
               </div>
+              <div className="mt-2.5 pt-2 border-t border-[#E8C87E]/25 flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={onExportProgress}
+                  title="Download a JSON backup of your progress"
+                  className="flex-1 min-h-[1.9rem] py-1 px-2 rounded-lg bg-[#2E2247] hover:bg-[#3A2B52] border border-[#E8C87E]/65 text-[0.6875rem] font-mono font-semibold text-[#F0D49A] inline-flex items-center justify-center gap-1"
+                >
+                  <Download className="w-3 h-3" />
+                  <span>Backup</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => importInputRef.current?.click()}
+                  title="Restore progress from a saved JSON backup"
+                  className="flex-1 min-h-[1.9rem] py-1 px-2 rounded-lg bg-[#2E2247] hover:bg-[#3A2B52] border border-[#E8C87E]/65 text-[0.6875rem] font-mono font-semibold text-ink-secondary hover:text-ink inline-flex items-center justify-center gap-1"
+                >
+                  <Upload className="w-3 h-3" />
+                  <span>Restore</span>
+                </button>
+                <input
+                  ref={importInputRef}
+                  type="file"
+                  accept="application/json,.json"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) onImportProgressFile(file);
+                    e.currentTarget.value = '';
+                  }}
+                />
+              </div>
             </div>
           )}
         </div>
@@ -444,6 +495,43 @@ export const StudioShell: React.FC<StudioShellProps> = ({
             </div>
 
             <div className="app-no-drag flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={onToggleSafeMode}
+                aria-pressed={safeMode}
+                title="2015 / Low-Power PC Safe Mode: disables heavy CSS blur, continuous GPU animations, and eager video preloading."
+                className={`tactile-spring inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border-2 text-[0.71875rem] font-mono font-semibold whitespace-nowrap ${
+                  safeMode
+                    ? 'bg-[#1F4A3A] border-emerald-400/80 text-emerald-200'
+                    : 'bg-[#4A3866] border-[#E8C87E]/85 text-ink-secondary hover:border-[#E8C87E]/95'
+                }`}
+              >
+                {safeMode ? (
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-300" />
+                ) : (
+                  <Cpu className="w-3.5 h-3.5 text-[#C4B5FD]" />
+                )}
+                <span>{safeMode ? 'Safe Mode: ON' : 'Safe Mode: OFF'}</span>
+              </button>
+
+              {hostedWeb && (
+                <div className="hidden 2xl:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border-2 bg-[#1F4A3A] border-emerald-400/70 text-emerald-200 text-[0.6875rem] font-mono font-semibold">
+                  <span>Web · Zero Install</span>
+                </div>
+              )}
+
+              {passcodeRequired && onLogout && (
+                <button
+                  type="button"
+                  onClick={onLogout}
+                  title="Lock / Sign Out"
+                  aria-label="Lock session"
+                  className="tactile-spring inline-flex items-center justify-center px-2.5 py-1.5 rounded-full border-2 bg-[#4A3866] border-[#E8C87E]/85 text-ink-secondary hover:text-ink"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                </button>
+              )}
+
               {platformMode === 'macos' ? (
                 <button
                   type="button"
@@ -592,7 +680,9 @@ export const StudioShell: React.FC<StudioShellProps> = ({
                   <VolumeX className="w-3.5 h-3.5 text-red-300" />
                 )}
                 <span>
-                  {voiceState.isLoading
+                  {voiceState.needsUnlock
+                    ? 'Click to Unlock Voice'
+                    : voiceState.isLoading
                     ? 'Loading Voice...'
                     : voiceState.isSpeaking
                     ? 'Stop Reader'

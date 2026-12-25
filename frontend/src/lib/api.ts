@@ -17,6 +17,113 @@ function getApiBase(): string {
 }
 
 const STORAGE_KEY = 'alx_career_studio_state_v1';
+const AUTH_TOKEN_KEY = 'gmni_access_token_v1';
+
+export function getAuthToken(): string {
+  try {
+    return localStorage.getItem(AUTH_TOKEN_KEY) || sessionStorage.getItem(AUTH_TOKEN_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setAuthToken(token: string): void {
+  try {
+    if (token) {
+      localStorage.setItem(AUTH_TOKEN_KEY, token);
+      sessionStorage.setItem(AUTH_TOKEN_KEY, token);
+    } else {
+      localStorage.removeItem(AUTH_TOKEN_KEY);
+      sessionStorage.removeItem(AUTH_TOKEN_KEY);
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
+  const token = getAuthToken();
+  const headers = new Headers(init?.headers || {});
+  if (token && !headers.has('X-GMNI-Token')) {
+    headers.set('X-GMNI-Token', token);
+  }
+  const res = await fetch(`${getApiBase()}${path}`, {
+    ...init,
+    headers,
+    credentials: 'same-origin',
+  });
+  if (res.status === 401 && path !== '/api/auth/login' && path !== '/api/auth/status') {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('gmni-auth-required'));
+    }
+  }
+  return res;
+}
+
+export interface AuthStatusResponse {
+  ok: boolean;
+  required: boolean;
+  authenticated: boolean;
+  hosted_web: boolean;
+}
+
+export async function fetchAuthStatus(): Promise<AuthStatusResponse | null> {
+  try {
+    const res = await apiFetch('/api/auth/status');
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+export async function loginWithPasscode(
+  passcode: string
+): Promise<{ ok: boolean; token?: string; error?: string }> {
+  const res = await apiFetch('/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ passcode }),
+  });
+  const data = await res.json().catch(() => ({ ok: false, error: 'Login failed' }));
+  if (res.ok && data.ok) {
+    if (data.token) setAuthToken(String(data.token));
+    return { ok: true, token: data.token };
+  }
+  return { ok: false, error: data.error || 'Incorrect passcode.' };
+}
+
+export async function logoutPasscode(): Promise<void> {
+  setAuthToken('');
+  try {
+    await apiFetch('/api/auth/logout', { method: 'POST' });
+  } catch {
+    // ignore
+  }
+}
+
+export async function exportProgressBackup(): Promise<{
+  schema_version: number;
+  exported_at: string;
+  state: Partial<StudioProgressState>;
+  grade_reports: GradeReport[];
+}> {
+  const res = await apiFetch('/api/progress/export');
+  if (!res.ok) throw new Error(`Export returned HTTP ${res.status}`);
+  return await res.json();
+}
+
+export async function importProgressBackup(
+  bundle: unknown
+): Promise<{ ok: boolean; imported_reports: number; updated_at: string }> {
+  const res = await apiFetch('/api/progress/import', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(bundle),
+  });
+  if (!res.ok) throw new Error(`Import returned HTTP ${res.status}`);
+  return await res.json();
+}
 
 export const DEFAULT_PROGRESS: StudioProgressState = {
   completedLessonIds: [],
@@ -74,7 +181,7 @@ export function saveLocalProgress(state: StudioProgressState): void {
 export async function syncProgressToBackend(state: StudioProgressState): Promise<void> {
   saveLocalProgress(state);
   try {
-    await fetch(`${getApiBase()}/api/progress`, {
+    await apiFetch('/api/progress', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(state),
@@ -85,14 +192,14 @@ export async function syncProgressToBackend(state: StudioProgressState): Promise
 }
 
 async function fetchWithStartupRetry(
-  url: string,
+  path: string,
   init?: RequestInit,
   retries = 3
 ): Promise<Response> {
   let lastErr: unknown;
   for (let i = 0; i <= retries; i += 1) {
     try {
-      return await fetch(url, init);
+      return await apiFetch(path, init);
     } catch (err) {
       lastErr = err;
       if (i < retries && err instanceof TypeError) {
@@ -108,32 +215,48 @@ async function fetchWithStartupRetry(
 export async function fetchRuntimePlatform(): Promise<{
   platform: 'macos' | 'windows';
   strictProgression: boolean;
+  hostedWeb: boolean;
+  passcodeRequired: boolean;
 }> {
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent.toLowerCase() : '';
+  const uaIsWin = ua.includes('windows') || ua.includes('win32') || ua.includes('win64');
   try {
-    const res = await fetchWithStartupRetry(`${getApiBase()}/api/health`);
+    const res = await fetchWithStartupRetry('/api/health');
     if (res.ok) {
       const data = await res.json();
+      const hostedWeb = Boolean(data.hosted_web);
+      const passcodeRequired = Boolean(data.passcode_required);
+      if (hostedWeb || data.platform === 'web') {
+        return {
+          platform: uaIsWin ? 'windows' : 'macos',
+          strictProgression: uaIsWin,
+          hostedWeb: true,
+          passcodeRequired,
+        };
+      }
       if (data.platform === 'windows' || data.platform === 'macos') {
         return {
           platform: data.platform,
           strictProgression: Boolean(data.strict_progression),
+          hostedWeb: false,
+          passcodeRequired,
         };
       }
     }
   } catch {
     // fallback to browser userAgent detection
   }
-  const ua = typeof navigator !== 'undefined' ? navigator.userAgent.toLowerCase() : '';
-  const isWin = ua.includes('windows') || ua.includes('win32') || ua.includes('win64');
   return {
-    platform: isWin ? 'windows' : 'macos',
-    strictProgression: isWin,
+    platform: uaIsWin ? 'windows' : 'macos',
+    strictProgression: uaIsWin,
+    hostedWeb: false,
+    passcodeRequired: false,
   };
 }
 
 export async function fetchAiProviderStatus(): Promise<AiProviderStatus | null> {
   try {
-    const res = await fetch(`${getApiBase()}/api/ai/status`);
+    const res = await apiFetch('/api/ai/status');
     if (!res.ok) return null;
     return await res.json();
   } catch {
@@ -150,7 +273,7 @@ export async function chatWithPrismSensei(payload: {
   history: Array<{ role: 'user' | 'assistant'; content: string }>;
   context_summary?: string;
 }): Promise<PrismChatResponse> {
-  const res = await fetch(`${getApiBase()}/api/assistant/chat`, {
+  const res = await apiFetch('/api/assistant/chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -163,7 +286,7 @@ export async function chatWithPrismSensei(payload: {
 
 export async function triggerWindowsAutoInstall(): Promise<{ ok: boolean; message: string }> {
   try {
-    const res = await fetch(`${getApiBase()}/api/install-free-tools`, {
+    const res = await apiFetch('/api/install-free-tools', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ auto: true }),
@@ -188,7 +311,7 @@ export async function fetchBackendProgress(): Promise<{
   grade_reports?: GradeReport[];
 } | null> {
   try {
-    const res = await fetchWithStartupRetry(`${getApiBase()}/api/progress`);
+    const res = await fetchWithStartupRetry('/api/progress');
     if (!res.ok) return null;
     return await res.json();
   } catch {
@@ -198,7 +321,7 @@ export async function fetchBackendProgress(): Promise<{
 
 export async function fetchToolsStatus(): Promise<Record<string, boolean> | null> {
   try {
-    const res = await fetch(`${getApiBase()}/api/tools-status`);
+    const res = await apiFetch('/api/tools-status');
     if (!res.ok) return null;
     const data = await res.json();
     return data && data.tools ? data.tools : null;
@@ -208,7 +331,7 @@ export async function fetchToolsStatus(): Promise<Record<string, boolean> | null
 }
 
 export async function installFreeTools(): Promise<{ ok: boolean; message: string }> {
-  const res = await fetch(`${getApiBase()}/api/install-free-tools`, { method: 'POST' });
+  const res = await apiFetch('/api/install-free-tools', { method: 'POST' });
   if (!res.ok) {
     throw new Error(`Installer returned HTTP ${res.status}`);
   }
@@ -239,7 +362,7 @@ export async function gradeExerciseProof(payload: {
   fixes_to_100: string[];
   engine_mode: string;
 }> {
-  const res = await fetch(`${getApiBase()}/api/grade/exercise`, {
+  const res = await apiFetch('/api/grade/exercise', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -267,7 +390,7 @@ export async function submitForGrading(
   }
 ): Promise<GradeReport> {
   const endpoint = module === 'motion' ? '/api/grade/motion' : '/api/grade/creative-dev';
-  const res = await fetch(`${getApiBase()}${endpoint}`, {
+  const res = await apiFetch(endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -283,7 +406,7 @@ export async function requestCaseStudyInterview(payload: {
   project_title: string;
   raw_ramble: string;
 }): Promise<CaseStudyResponse> {
-  const res = await fetch(`${getApiBase()}/api/case-study-interview`, {
+  const res = await apiFetch('/api/case-study-interview', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -301,7 +424,7 @@ export async function askStudioTutor(payload: {
   question: string;
   context_summary?: string;
 }): Promise<{ answer: string; actionable_next_step: string; engine_mode: string }> {
-  const res = await fetch(`${getApiBase()}/api/tutor`, {
+  const res = await apiFetch('/api/tutor', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -322,7 +445,7 @@ export async function transcribeInterviewAudio(payload: {
   ms?: number;
   error?: string;
 }> {
-  const res = await fetch(`${getApiBase()}/api/interview/transcribe`, {
+  const res = await apiFetch('/api/interview/transcribe', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -348,7 +471,7 @@ export async function sendInterviewTurn(payload: {
   is_complete: boolean;
   provider_used: string;
 }> {
-  const res = await fetch(`${getApiBase()}/api/interview/turn`, {
+  const res = await apiFetch('/api/interview/turn', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -365,7 +488,7 @@ export async function gradeFullInterview(payload: {
   work_priority: string;
   transcript: Array<{ role: 'interviewer' | 'candidate'; text: string }>;
 }): Promise<InterviewGradeReport> {
-  const res = await fetch(`${getApiBase()}/api/interview/grade`, {
+  const res = await apiFetch('/api/interview/grade', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -434,7 +557,7 @@ export async function runArsenalTool(payload: {
   option_value?: string;
   images_base64?: string[];
 }): Promise<ArsenalToolResult> {
-  const res = await fetch(`${getApiBase()}/api/arsenal/run`, {
+  const res = await apiFetch('/api/arsenal/run', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -449,7 +572,7 @@ export async function generateStoryboardImage(payload: {
   prompt: string;
   frame_label: string;
 }): Promise<{ ok: boolean; provider_used: string; image_data_url: string }> {
-  const res = await fetch(`${getApiBase()}/api/arsenal/storyboard-image`, {
+  const res = await apiFetch('/api/arsenal/storyboard-image', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -484,7 +607,7 @@ export async function synthesizeCloudVoice(
   ms?: number;
   note?: string;
 }> {
-  const res = await fetch(`${getApiBase()}/api/ai/tts`, {
+  const res = await apiFetch('/api/ai/tts', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -503,7 +626,7 @@ export async function synthesizeCloudVoiceStream(
   },
   signal?: AbortSignal
 ): Promise<{ blob: Blob; provider: string; cached: boolean }> {
-  const res = await fetch(`${getApiBase()}/api/ai/tts/stream`, {
+  const res = await apiFetch('/api/ai/tts/stream', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -518,4 +641,15 @@ export async function synthesizeCloudVoiceStream(
     provider: res.headers.get('X-TTS-Provider') || 'pocket_tts_leda_local',
     cached: res.headers.get('X-TTS-Cache') === 'HIT',
   };
+}
+
+export async function apiFetchLocalVoice(text: string, signal: AbortSignal): Promise<Blob | null> {
+  if (typeof navigator === 'undefined' || !/Windows/i.test(navigator.userAgent)) return null;
+  const res = await apiFetch('/api/ai/tts/local', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text }),
+    signal,
+  });
+  return res.ok && res.headers.get('Content-Type')?.includes('audio/wav') ? await res.blob() : null;
 }

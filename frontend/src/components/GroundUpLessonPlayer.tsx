@@ -34,6 +34,7 @@ import {
   AfterEffectsInlineDiagram,
   LESSON_TO_AE_PANEL,
 } from './AfterEffectsVisualGuide';
+import { LessonVideoShelf } from './LessonVideoShelf';
 
 interface GroundUpLessonPlayerProps {
   activeModule: CareerModule;
@@ -381,6 +382,8 @@ export const GroundUpLessonPlayer: React.FC<GroundUpLessonPlayerProps> = ({
               <p className="text-[0.8125rem] text-ink leading-relaxed">{guide.amateurVsHired.hired}</p>
             </div>
           </div>
+
+          <LessonVideoShelf lessonId={lesson.id} />
         </div>
       )}
 

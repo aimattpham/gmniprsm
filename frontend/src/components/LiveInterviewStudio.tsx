@@ -312,6 +312,11 @@ export const LiveInterviewStudio: React.FC<LiveInterviewStudioProps> = ({
     setLiveCaption('');
     liveCaptionRef.current = '';
 
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setErrorMsg('Microphone recording is not available on this device/browser. You can type your answer below instead.');
+      return;
+    }
+
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {

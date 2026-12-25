@@ -1,14 +1,26 @@
 from __future__ import annotations
 
 import datetime
+import os
 from pathlib import Path
 import re
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, File, Form, UploadFile
+from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+
+from .auth import (
+    PUBLIC_API_PATHS,
+    SESSION_COOKIE_NAME,
+    SESSION_TTL_SECONDS,
+    is_hosted_web,
+    is_passcode_required,
+    is_request_authenticated,
+    issue_session_token,
+    verify_passcode_with_rate_limit,
+)
 
 from .ai_engine import (
     answer_tutor,
@@ -26,12 +38,17 @@ from .interview_engine import (
 )
 from .ai_arsenal_engine import (
     generate_cloud_storyboard_image,
+    get_tts_status,
     run_arsenal_tool,
     stream_cloud_voice_chunks,
     synthesize_cloud_voice,
+    warm_pocket_tts_async,
 )
+from .windows_speech import synthesize_windows_voice
 from .tools_helper import detect_installed_tools, launch_free_tools_installer
 from .database import (
+    export_all_progress,
+    import_all_progress,
     init_db,
     list_grade_reports,
     load_state,
@@ -49,6 +66,7 @@ from .schemas import (
 )
 
 init_db()
+warm_pocket_tts_async()
 
 app = FastAPI(title="GMNI PRSM Design/Developer Mastery Accelerator API", version="1.0.0")
 
@@ -61,21 +79,112 @@ app.add_middleware(
     expose_headers=["X-TTS-Provider", "X-TTS-Cache"],
 )
 
-UPLOAD_DIR = Path(__file__).resolve().parent.parent / "uploads"
+
+@app.middleware("http")
+async def _passcode_gate_middleware(request: Request, call_next: Any) -> Any:
+    path = request.url.path
+    if (
+        request.method == "OPTIONS"
+        or not path.startswith("/api/")
+        or path in PUBLIC_API_PATHS
+        or not is_passcode_required()
+    ):
+        return await call_next(request)
+    if is_request_authenticated(request.headers, request.cookies):
+        return await call_next(request)
+    return JSONResponse(
+        status_code=401,
+        content={"ok": False, "error": "Passcode required", "code": "passcode_required"},
+    )
+
+
+UPLOAD_DIR = Path(
+    (os.environ.get("GMNI_UPLOAD_DIR") or "").strip()
+    or str(Path(__file__).resolve().parent.parent / "uploads")
+)
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 
 @app.get("/api/health")
 def health() -> Dict[str, Any]:
     import sys
+    hosted = is_hosted_web()
     is_win = sys.platform.startswith("win")
     return {
         "ok": True,
         "app": "GMNI PRSM Design/Developer Mastery Accelerator",
         "version": "1.0.0",
-        "platform": "windows" if is_win else "macos",
-        "strict_progression": is_win,
+        "platform": "web" if hosted else ("windows" if is_win else "macos"),
+        "hosted_web": hosted,
+        "passcode_required": is_passcode_required(),
+        "strict_progression": False if hosted else is_win,
     }
+
+
+@app.get("/api/auth/status")
+def auth_status(request: Request) -> Dict[str, Any]:
+    required = is_passcode_required()
+    return {
+        "ok": True,
+        "required": required,
+        "authenticated": (not required) or is_request_authenticated(request.headers, request.cookies),
+        "hosted_web": is_hosted_web(),
+    }
+
+
+@app.post("/api/auth/login")
+def auth_login(request: Request, payload: Dict[str, Any]) -> Any:
+    if not is_passcode_required():
+        return {"ok": True, "required": False, "authenticated": True, "token": ""}
+    client_ip = (
+        (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+        or (request.client.host if request.client else "unknown")
+    )
+    ok, reason = verify_passcode_with_rate_limit(client_ip, str(payload.get("passcode") or ""))
+    if not ok:
+        status = 429 if reason == "rate_limited" else 401
+        msg = (
+            "Too many incorrect attempts. Wait 15 minutes and try again."
+            if reason == "rate_limited"
+            else "Incorrect passcode. Please try again."
+        )
+        return JSONResponse(status_code=status, content={"ok": False, "error": msg, "code": reason})
+    token = issue_session_token()
+    is_https = (
+        request.url.scheme == "https"
+        or (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower() == "https"
+    )
+    resp = JSONResponse({"ok": True, "required": True, "authenticated": True, "token": token})
+    resp.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        max_age=SESSION_TTL_SECONDS,
+        httponly=True,
+        samesite="lax",
+        secure=is_https,
+        path="/",
+    )
+    return resp
+
+
+@app.post("/api/auth/logout")
+def auth_logout() -> Any:
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+    return resp
+
+
+@app.get("/api/progress/export")
+def export_progress_endpoint() -> Dict[str, Any]:
+    return export_all_progress("default_user")
+
+
+@app.post("/api/progress/import")
+def import_progress_endpoint(payload: Dict[str, Any]) -> Any:
+    try:
+        return import_all_progress(payload, "default_user")
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"ok": False, "error": str(exc)})
 
 
 @app.get("/api/progress")
@@ -139,7 +248,12 @@ def case_study_interview(req: CaseStudyRequest) -> Dict[str, Any]:
 
 @app.get("/api/ai/status")
 def ai_status() -> Dict[str, Any]:
-    return {"ok": True, **get_ai_provider_status(), **get_interview_audio_capabilities()}
+    return {
+        "ok": True,
+        **get_ai_provider_status(),
+        **get_interview_audio_capabilities(),
+        **get_tts_status(),
+    }
 
 
 @app.post("/api/tutor", response_model=TutorResponse)
@@ -182,6 +296,14 @@ def arsenal_storyboard_image_endpoint(payload: Dict[str, Any]) -> Dict[str, Any]
     return generate_cloud_storyboard_image(payload)
 
 
+@app.post("/api/ai/tts/local")
+def ai_local_tts_endpoint(payload: Dict[str, Any]) -> Response:
+    audio = synthesize_windows_voice(payload)
+    if not audio:
+        return JSONResponse({"ok": False, "error": "Windows voice unavailable."}, status_code=503)
+    return Response(audio, media_type="audio/wav", headers={"Cache-Control": "no-store"})
+
+
 @app.post("/api/ai/tts")
 def ai_tts_endpoint(payload: Dict[str, Any]) -> Dict[str, Any]:
     return synthesize_cloud_voice(payload)
@@ -204,6 +326,12 @@ def ai_tts_stream_endpoint(payload: Dict[str, Any]) -> Any:
             "Cache-Control": "no-store",
         },
     )
+
+
+@app.post("/api/ai/tts/warmup")
+def ai_tts_warmup_endpoint() -> Dict[str, Any]:
+    warm_pocket_tts_async()
+    return {"ok": True, **get_tts_status()}
 
 
 @app.get("/api/tools-status")

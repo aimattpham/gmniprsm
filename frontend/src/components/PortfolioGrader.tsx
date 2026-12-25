@@ -134,6 +134,10 @@ export const PortfolioGrader: React.FC<PortfolioGraderProps> = ({
 
   const handlePortfolioSnapshot = async () => {
     setErrorMsg(null);
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+      setErrorMsg('Screen snapshot is not available in this browser window. Drag or upload a file instead.');
+      return;
+    }
     try {
       const stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30 }, audio: false });
       const video = document.createElement('video');
@@ -159,13 +163,21 @@ export const PortfolioGrader: React.FC<PortfolioGraderProps> = ({
 
   const handlePortfolioRecord = async () => {
     setErrorMsg(null);
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+      setErrorMsg('Screen recording is not available in this browser window. Upload a clip instead.');
+      return;
+    }
     try {
       const stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30 }, audio: false });
       streamRef.current = stream;
       chunksRef.current = [];
-      const recorder = new MediaRecorder(stream, {
-        mimeType: MediaRecorder.isTypeSupported('video/webm;codecs=vp9') ? 'video/webm;codecs=vp9' : 'video/webm',
-      });
+      const chosenMime =
+        typeof MediaRecorder.isTypeSupported === 'function'
+          ? ['video/webm;codecs=vp8', 'video/webm'].find((m) => MediaRecorder.isTypeSupported(m)) || ''
+          : '';
+      const recorder = chosenMime
+        ? new MediaRecorder(stream, { mimeType: chosenMime })
+        : new MediaRecorder(stream);
       recorderRef.current = recorder;
       recorder.ondataavailable = (ev) => {
         if (ev.data && ev.data.size > 0) chunksRef.current.push(ev.data);

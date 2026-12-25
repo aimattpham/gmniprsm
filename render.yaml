@@ -1,0 +1,33 @@
+services:
+  - type: web
+    name: gmni-prsm-career-hq
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    envVars:
+      - key: PORT
+        value: "10000"
+      - key: GMNI_HOSTED_WEB
+        value: "1"
+      # Render free tier has 512 MB RAM: use cloud Gemini Leda TTS instead of local Pocket TTS
+      - key: GMNI_DISABLE_LOCAL_POCKET_TTS
+        value: "1"
+      - key: GMNI_ACCESS_PASSCODE
+        sync: false
+      - key: GMNI_SESSION_SECRET
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: CLOUDFLARE_API_TOKEN
+        sync: false
+      - key: CLOUDFLARE_ACCOUNT_ID
+        sync: false
+      - key: UPSTASH_REDIS_REST_URL
+        sync: false
+      - key: UPSTASH_REDIS_REST_TOKEN
+        sync: false

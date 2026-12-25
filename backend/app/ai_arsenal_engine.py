@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import struct
+import sys
 import threading
 import time
 import urllib.error
@@ -106,7 +107,14 @@ def _pcm16_to_wav_bytes(pcm_bytes: bytes, sample_rate: int = 24000, channels: in
     return header + pcm_bytes
 
 
-_TTS_CACHE_DIR = Path(__file__).resolve().parent.parent / "cache" / "tts"
+_TTS_CACHE_DIR = Path(
+    (os.environ.get("GMNI_TTS_CACHE_DIR") or "").strip()
+    or str(Path(__file__).resolve().parent.parent / "cache" / "tts")
+)
+
+
+def _is_local_pocket_disabled() -> bool:
+    return (os.environ.get("GMNI_DISABLE_LOCAL_POCKET_TTS") or "").strip().lower() in ("1", "true", "yes", "on")
 _DEFAULT_BUNDLED_TTS_ROOT = Path(__file__).resolve().parent.parent / "bundled_tts"
 _DEFAULT_BUNDLED_TTS_DIR = _DEFAULT_BUNDLED_TTS_ROOT / "leda"
 _TTS_MEM_CACHE_MAX = 128
@@ -122,6 +130,8 @@ _POCKET_MODEL: Any = None
 _POCKET_VOICE_STATE: Any = None
 _POCKET_SAMPLE_RATE: int = 24000
 _POCKET_LOAD_FAILED_UNTIL: float = 0.0
+_POCKET_LAST_ERROR: str = ""
+_POCKET_WARMING: bool = False
 
 
 def _tts_cache_key(_voice_style: str, clipped: str) -> str:
@@ -276,9 +286,38 @@ def _tensor_to_pcm16_bytes(audio_tensor: Any) -> bytes:
     return (arr * 32767.0).astype(np.int16).tobytes()
 
 
+def _load_pocket_model_smart(prefer_ungated: bool) -> Any:
+    """Load Pocket TTS using public ungated weights when safetensors voice state is bundled & no HF token is set."""
+    from pocket_tts import TTSModel  # type: ignore
+
+    if prefer_ungated:
+        try:
+            from pocket_tts.models import tts_model as tm_mod  # type: ignore
+            from pocket_tts.utils.config import load_config  # type: ignore
+
+            cfg_path = tm_mod.CONFIGS_DIR / "english.yaml"
+            cfg = load_config(str(cfg_path))
+            if getattr(cfg, "weights_path_without_voice_cloning", None):
+                cfg.weights_path = cfg.weights_path_without_voice_cloning
+                model = TTSModel._from_pydantic_config_with_weights(
+                    cfg,
+                    cfg.default_temperature,
+                    getattr(tm_mod, "DEFAULT_SAMPLER_DECODE_STEPS", 1),
+                    getattr(tm_mod, "DEFAULT_NOISE_CLAMP", None),
+                    cfg.default_eos_threshold,
+                    origin=cfg_path,
+                )
+                model.has_voice_cloning = False
+                return model
+        except Exception:
+            pass
+    return TTSModel.load_model()
+
+
 def _ensure_pocket_tts_loaded() -> Tuple[Any, Any, int]:
     """Load singleton CPU-only Pocket TTS model + preloaded Leda voice state once."""
-    global _POCKET_MODEL, _POCKET_VOICE_STATE, _POCKET_SAMPLE_RATE, _POCKET_LOAD_FAILED_UNTIL
+    global _POCKET_MODEL, _POCKET_VOICE_STATE, _POCKET_SAMPLE_RATE
+    global _POCKET_LOAD_FAILED_UNTIL, _POCKET_LAST_ERROR
     if _POCKET_MODEL is not None and _POCKET_VOICE_STATE is not None:
         return _POCKET_MODEL, _POCKET_VOICE_STATE, _POCKET_SAMPLE_RATE
     with _POCKET_LOAD_LOCK:
@@ -287,30 +326,87 @@ def _ensure_pocket_tts_loaded() -> Tuple[Any, Any, int]:
         if time.time() < _POCKET_LOAD_FAILED_UNTIL:
             return None, None, 24000
         try:
-            from pocket_tts import TTSModel  # type: ignore
+            os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+            os.environ.setdefault("TQDM_DISABLE", "1")
+            try:
+                import torch  # type: ignore
+
+                torch.set_num_threads(min(4, max(1, os.cpu_count() or 2)))
+            except Exception:
+                pass
 
             safetensors_path = _find_bundled_asset("leda_voice.safetensors")
             ref_wav_path = _find_bundled_asset("leda_ref.wav")
             voice_prompt = safetensors_path or ref_wav_path
             if voice_prompt is None:
-                _POCKET_LOAD_FAILED_UNTIL = time.time() + 300.0
+                _POCKET_LAST_ERROR = "Missing bundled leda_voice.safetensors and leda_ref.wav"
+                _POCKET_LOAD_FAILED_UNTIL = time.time() + 30.0
                 return None, None, 24000
 
-            model = TTSModel.load_model()
+            has_hf_token = bool(
+                (os.environ.get("HF_TOKEN") or "").strip()
+                or (os.environ.get("HUGGING_FACE_HUB_TOKEN") or "").strip()
+            )
+            prefer_ungated = bool(safetensors_path is not None and not has_hf_token)
+            model = _load_pocket_model_smart(prefer_ungated=prefer_ungated)
             voice_state = model.get_state_for_audio_prompt(str(voice_prompt))
             sr = int(getattr(model, "sample_rate", 24000) or 24000)
             _POCKET_MODEL = model
             _POCKET_VOICE_STATE = voice_state
             _POCKET_SAMPLE_RATE = sr
+            _POCKET_LAST_ERROR = ""
             return _POCKET_MODEL, _POCKET_VOICE_STATE, _POCKET_SAMPLE_RATE
-        except Exception:
-            # Back off 10 min if pocket-tts isn't installed or HF gated login is pending
-            _POCKET_LOAD_FAILED_UNTIL = time.time() + 600.0
+        except Exception as exc:
+            _POCKET_LAST_ERROR = repr(exc)[:300]
+            _POCKET_LOAD_FAILED_UNTIL = time.time() + 30.0
+            try:
+                sys.stderr.write(f"[GMNI PRSM TTS] Pocket TTS load failed: {exc!r}\n")
+                sys.stderr.flush()
+            except Exception:
+                pass
             return None, None, 24000
+
+
+def warm_pocket_tts_async() -> bool:
+    """Kick off background warmup of local Pocket TTS Leda voice once."""
+    global _POCKET_WARMING
+    if _is_local_pocket_disabled():
+        return False
+    if _POCKET_MODEL is not None and _POCKET_VOICE_STATE is not None:
+        return True
+    if _POCKET_WARMING:
+        return False
+    _POCKET_WARMING = True
+
+    def _run() -> None:
+        global _POCKET_WARMING
+        try:
+            _ensure_pocket_tts_loaded()
+        finally:
+            _POCKET_WARMING = False
+
+    threading.Thread(target=_run, name="gmni-leda-warmup", daemon=True).start()
+    return True
+
+
+def get_tts_status() -> Dict[str, Any]:
+    """Return local Leda TTS readiness diagnostics without secrets."""
+    disabled = _is_local_pocket_disabled()
+    ready = (not disabled) and _POCKET_MODEL is not None and _POCKET_VOICE_STATE is not None
+    return {
+        "tts_ready": ready,
+        "tts_warming": False if disabled else _POCKET_WARMING,
+        "tts_provider": "gemini_neural_tts" if disabled else ("pocket_tts_leda_local" if ready else "pending"),
+        "tts_bundled_safetensors": _find_bundled_asset("leda_voice.safetensors") is not None,
+        "tts_local_disabled": disabled,
+        "tts_last_error": _POCKET_LAST_ERROR,
+    }
 
 
 def _synthesize_pocket_tts_local(clipped: str) -> Optional[Tuple[bytes, str, str]]:
     """Priority 2: 100% local CPU-only Kyutai Pocket TTS cloned Gemini Leda voice (zero API calls)."""
+    if _is_local_pocket_disabled():
+        return None
     model, voice_state, sample_rate = _ensure_pocket_tts_loaded()
     if model is None or voice_state is None:
         return None

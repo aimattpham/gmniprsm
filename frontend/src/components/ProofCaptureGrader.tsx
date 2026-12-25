@@ -113,6 +113,12 @@ export const ProofCaptureGrader: React.FC<ProofCaptureGraderProps> = ({
 
   const handleTakeSnapshot = async () => {
     setCaptureError(null);
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+      setCaptureError(
+        'Screen capture is not available in this browser window. Use the Upload button to submit a screenshot or recording instead.'
+      );
+      return;
+    }
     try {
       const stream = await navigator.mediaDevices.getDisplayMedia({
         video: { frameRate: 30 },
@@ -150,6 +156,12 @@ export const ProofCaptureGrader: React.FC<ProofCaptureGraderProps> = ({
 
   const handleStartRecording = async () => {
     setCaptureError(null);
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+      setCaptureError(
+        'Screen recording is not available in this browser window. Use the Upload button to submit a saved recording or screenshot instead.'
+      );
+      return;
+    }
     try {
       const stream = await navigator.mediaDevices.getDisplayMedia({
         video: { frameRate: 30 },
@@ -157,11 +169,13 @@ export const ProofCaptureGrader: React.FC<ProofCaptureGraderProps> = ({
       });
       streamRef.current = stream;
       chunksRef.current = [];
-      const recorder = new MediaRecorder(stream, {
-        mimeType: MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
-          ? 'video/webm;codecs=vp9'
-          : 'video/webm',
-      });
+      const chosenMime =
+        typeof MediaRecorder.isTypeSupported === 'function'
+          ? ['video/webm;codecs=vp8', 'video/webm'].find((m) => MediaRecorder.isTypeSupported(m)) || ''
+          : '';
+      const recorder = chosenMime
+        ? new MediaRecorder(stream, { mimeType: chosenMime })
+        : new MediaRecorder(stream);
       mediaRecorderRef.current = recorder;
 
       recorder.ondataavailable = (e) => {

@@ -18,6 +18,32 @@ from urllib.parse import parse_qs, urlparse
 BACKEND_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(BACKEND_DIR))
 
+os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+os.environ.setdefault("TQDM_DISABLE", "1")
+
+
+def _ensure_stdio_streams() -> None:
+    """Prevent crashes on Windows under pythonw.exe where stdout/stderr are None."""
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+    log_handle = None
+    try:
+        log_dir = BACKEND_DIR / "logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        log_handle = open(log_dir / "server.log", "a", encoding="utf-8", buffering=1)
+    except Exception:
+        try:
+            log_handle = open(os.devnull, "a", encoding="utf-8")
+        except Exception:
+            return
+    if sys.stdout is None:
+        sys.stdout = log_handle
+    if sys.stderr is None:
+        sys.stderr = log_handle
+
+
+_ensure_stdio_streams()
+
 from app.ai_engine import (
     answer_tutor,
     build_case_study,
@@ -34,12 +60,27 @@ from app.interview_engine import (
 )
 from app.ai_arsenal_engine import (
     generate_cloud_storyboard_image,
+    get_tts_status,
     run_arsenal_tool,
     stream_cloud_voice_chunks,
     synthesize_cloud_voice,
+    warm_pocket_tts_async,
 )
+from app.auth import (
+    PUBLIC_API_PATHS,
+    SESSION_COOKIE_NAME,
+    SESSION_TTL_SECONDS,
+    is_hosted_web,
+    is_passcode_required,
+    is_request_authenticated,
+    issue_session_token,
+    verify_passcode_with_rate_limit,
+)
+from app.windows_speech import synthesize_windows_voice
 from app.tools_helper import detect_installed_tools, launch_free_tools_installer
 from app.database import (
+    export_all_progress,
+    import_all_progress,
     init_db,
     list_grade_reports,
     load_state,
@@ -49,8 +90,8 @@ from app.database import (
 )
 
 FRONTEND_DIST = BACKEND_DIR.parent / "frontend" / "dist"
-PORT = int(os.environ.get("ALX_PORT", "8430"))
-HOST = os.environ.get("ALX_HOST", "127.0.0.1")
+PORT = int(os.environ.get("PORT") or os.environ.get("ALX_PORT") or "8430")
+HOST = os.environ.get("ALX_HOST") or ("0.0.0.0" if is_hosted_web() else "127.0.0.1")
 
 
 def _try_run_uvicorn() -> bool:
@@ -59,24 +100,35 @@ def _try_run_uvicorn() -> bool:
         from app.main import app  # type: ignore
 
         print(f"[GMNI PRSM] Starting FastAPI/Uvicorn on {HOST}:{PORT}", flush=True)
-        uvicorn.run(app, host=HOST, port=PORT, log_level="warning")
+        uvicorn.run(app, host=HOST, port=PORT, log_level="warning", use_colors=False)
         return True
-    except Exception:
+    except Exception as exc:
+        try:
+            sys.stderr.write(f"[GMNI PRSM] Uvicorn unavailable, falling back to standalone server: {exc!r}\n")
+            sys.stderr.flush()
+        except Exception:
+            pass
         return False
 
 
 class StandaloneHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
     def log_message(self, format: str, *args: object) -> None:
         return
 
-    def _send_json(self, data: object, status: int = 200) -> None:
+    def _send_json(self, data: object, status: int = 200, extra_headers: dict[str, str] | None = None) -> None:
         raw = json.dumps(data).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-GMNI-Token")
+        if extra_headers:
+            for hk, hv in extra_headers.items():
+                self.send_header(hk, hv)
         self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(raw)
 
@@ -94,30 +146,30 @@ class StandaloneHandler(BaseHTTPRequestHandler):
         self.send_response(204)
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-GMNI-Token")
+        self.send_header("Content-Length", "0")
+        self.send_header("Connection", "close")
         self.end_headers()
 
     def _send_audio_stream(
         self, provider: str, mime_type: str, cached: bool, chunk_iter: object
     ) -> None:
+        audio_bytes = b"".join(c for c in chunk_iter if c)  # type: ignore[union-attr]
+        if not audio_bytes:
+            self._send_json({"ok": False, "error": "Empty audio response."}, 503)
+            return
         self.send_response(200)
         self.send_header("Content-Type", mime_type)
+        self.send_header("Content-Length", str(len(audio_bytes)))
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Expose-Headers", "X-TTS-Provider, X-TTS-Cache")
         self.send_header("X-TTS-Provider", provider)
         self.send_header("X-TTS-Cache", "HIT" if cached else "MISS")
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Transfer-Encoding", "chunked")
+        self.send_header("Connection", "close")
         self.end_headers()
         try:
-            for chunk in chunk_iter:  # type: ignore[union-attr]
-                if not chunk:
-                    continue
-                self.wfile.write(f"{len(chunk):X}\r\n".encode("ascii"))
-                self.wfile.write(chunk)
-                self.wfile.write(b"\r\n")
-                self.wfile.flush()
-            self.wfile.write(b"0\r\n\r\n")
+            self.wfile.write(audio_bytes)
             self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
             return
@@ -138,19 +190,88 @@ class StandaloneHandler(BaseHTTPRequestHandler):
         path = parsed.path
 
         if path == "/api/health":
+            hosted = is_hosted_web()
             is_win = sys.platform.startswith("win")
             self._send_json({
                 "ok": True,
                 "app": "GMNI PRSM: Alex's Design Career HQ",
                 "version": "2.0.0",
                 "mode": "standalone",
-                "platform": "windows" if is_win else "macos",
-                "strict_progression": is_win,
+                "platform": "web" if hosted else ("windows" if is_win else "macos"),
+                "hosted_web": hosted,
+                "passcode_required": is_passcode_required(),
+                "strict_progression": False if hosted else is_win,
             })
             return
-        if path == "/api/ai/status":
-            self._send_json({"ok": True, **get_ai_provider_status(), **get_interview_audio_capabilities()})
+        if path == "/api/auth/status":
+            required = is_passcode_required()
+            self._send_json({
+                "ok": True,
+                "required": required,
+                "authenticated": (not required) or is_request_authenticated(self.headers),
+                "hosted_web": is_hosted_web(),
+            })
             return
+        if path.startswith("/api/") and path not in PUBLIC_API_PATHS and is_passcode_required():
+            if not is_request_authenticated(self.headers):
+                self._send_json({"ok": False, "error": "Passcode required", "code": "passcode_required"}, 401)
+                return
+        if path == "/api/progress/export":
+            self._send_json(export_all_progress("default_user"))
+            return
+        if path == "/api/ai/status":
+            self._send_json(
+                {
+                    "ok": True,
+                    **get_ai_provider_status(),
+                    **get_interview_audio_capabilities(),
+                    **get_tts_status(),
+                }
+            )
+            return
+        if path == "/api/auth/login":
+            if not is_passcode_required():
+                self._send_json({"ok": True, "required": False, "authenticated": True, "token": ""})
+                return
+            client_ip = (
+                (self.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+                or (self.client_address[0] if self.client_address else "unknown")
+            )
+            ok, reason = verify_passcode_with_rate_limit(client_ip, str(body.get("passcode") or ""))
+            if not ok:
+                status = 429 if reason == "rate_limited" else 401
+                msg = (
+                    "Too many incorrect attempts. Wait 15 minutes and try again."
+                    if reason == "rate_limited"
+                    else "Incorrect passcode. Please try again."
+                )
+                self._send_json({"ok": False, "error": msg, "code": reason}, status)
+                return
+            token = issue_session_token()
+            cookie = f"{SESSION_COOKIE_NAME}={token}; Path=/; Max-Age={SESSION_TTL_SECONDS}; HttpOnly; SameSite=Lax"
+            self._send_json(
+                {"ok": True, "required": True, "authenticated": True, "token": token},
+                extra_headers={"Set-Cookie": cookie},
+            )
+            return
+
+        if path == "/api/auth/logout":
+            cookie = f"{SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"
+            self._send_json({"ok": True}, extra_headers={"Set-Cookie": cookie})
+            return
+
+        if path.startswith("/api/") and path not in PUBLIC_API_PATHS and is_passcode_required():
+            if not is_request_authenticated(self.headers):
+                self._send_json({"ok": False, "error": "Passcode required", "code": "passcode_required"}, 401)
+                return
+
+        if path == "/api/progress/import":
+            try:
+                self._send_json(import_all_progress(body, "default_user"))
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, 400)
+            return
+
         if path == "/api/progress":
             self._send_json({"ok": True, "state": load_state("default_user") or {}, "grade_reports": list_grade_reports()})
             return
@@ -176,6 +297,7 @@ class StandaloneHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", mime or "application/octet-stream")
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(body)
 
@@ -194,6 +316,49 @@ class StandaloneHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
         body = self._read_json()
+
+        if path == "/api/auth/login":
+            if not is_passcode_required():
+                self._send_json({"ok": True, "required": False, "authenticated": True, "token": ""})
+                return
+            client_ip = (
+                (self.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+                or (self.client_address[0] if self.client_address else "unknown")
+            )
+            ok, reason = verify_passcode_with_rate_limit(client_ip, str(body.get("passcode") or ""))
+            if not ok:
+                status = 429 if reason == "rate_limited" else 401
+                msg = (
+                    "Too many incorrect attempts. Wait 15 minutes and try again."
+                    if reason == "rate_limited"
+                    else "Incorrect passcode. Please try again."
+                )
+                self._send_json({"ok": False, "error": msg, "code": reason}, status)
+                return
+            token = issue_session_token()
+            cookie = f"{SESSION_COOKIE_NAME}={token}; Path=/; Max-Age={SESSION_TTL_SECONDS}; HttpOnly; SameSite=Lax"
+            self._send_json(
+                {"ok": True, "required": True, "authenticated": True, "token": token},
+                extra_headers={"Set-Cookie": cookie},
+            )
+            return
+
+        if path == "/api/auth/logout":
+            cookie = f"{SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"
+            self._send_json({"ok": True}, extra_headers={"Set-Cookie": cookie})
+            return
+
+        if path.startswith("/api/") and path not in PUBLIC_API_PATHS and is_passcode_required():
+            if not is_request_authenticated(self.headers):
+                self._send_json({"ok": False, "error": "Passcode required", "code": "passcode_required"}, 401)
+                return
+
+        if path == "/api/progress/import":
+            try:
+                self._send_json(import_all_progress(body, "default_user"))
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, 400)
+            return
 
         if path == "/api/progress":
             now = datetime.datetime.now(datetime.timezone.utc).isoformat()
@@ -266,6 +431,14 @@ class StandaloneHandler(BaseHTTPRequestHandler):
             self._send_json(res)
             return
 
+        if path == "/api/ai/tts/local":
+            audio = synthesize_windows_voice(body)
+            if not audio:
+                self._send_json({"ok": False, "error": "Windows voice unavailable."}, 503)
+            else:
+                self._send_audio_stream("windows_system_voice", "audio/wav", False, (audio,))
+            return
+
         if path == "/api/ai/tts":
             res = synthesize_cloud_voice(body)
             self._send_json(res)
@@ -279,6 +452,11 @@ class StandaloneHandler(BaseHTTPRequestHandler):
             self._send_audio_stream(provider, mime_type, cached, chunk_iter)
             return
 
+        if path == "/api/ai/tts/warmup":
+            warm_pocket_tts_async()
+            self._send_json({"ok": True, **get_tts_status()})
+            return
+
         if path == "/api/install-free-tools":
             self._send_json(launch_free_tools_installer())
             return
@@ -288,6 +466,7 @@ class StandaloneHandler(BaseHTTPRequestHandler):
 
 def main() -> None:
     init_db()
+    warm_pocket_tts_async()
     if _try_run_uvicorn():
         return
     server = ThreadingHTTPServer((HOST, PORT), StandaloneHandler)

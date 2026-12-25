@@ -26,6 +26,8 @@ import { MOTION_PHASES } from '../data/motionCurriculum';
 import { CREATIVE_DEV_PHASES } from '../data/creativeDevCurriculum';
 import { ArsenalToolResult, runArsenalTool } from '../lib/api';
 import { CareerModule, JobApplicationItem } from '../types/studio';
+import { JOB_PLAYBOOK_VIDEOS } from '../data/lessonVideos';
+import { LessonVideoShelf } from './LessonVideoShelf';
 
 const ALL_LESSON_ID_MAP = new Map<string, { title: string; module: CareerModule }>();
 for (const phase of MOTION_PHASES) {
@@ -842,6 +844,18 @@ export const JobCommandCenter: React.FC<JobCommandCenterProps> = ({
           </div>
         </div>
       )}
+      {/* CURATED CAREER, PORTFOLIO & OUTREACH MASTERCLASS VIDEOS */}
+      <LessonVideoShelf
+        videos={JOB_PLAYBOOK_VIDEOS[activeModule]}
+        scope={`job-playbook:${activeModule}`}
+        eyebrow="Curated Career & Marketing Masterclasses"
+        heading={
+          activeModule === 'motion'
+            ? 'Motion Reel, Job Search & Client Marketing Playbook'
+            : 'Creative Dev Portfolio, Job Search & Outreach Playbook'
+        }
+        subtitle="Zero-fluff videos selected for portfolio positioning, cold outreach, and landing remote roles faster."
+      />
     </div>
   );
 };

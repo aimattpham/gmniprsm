@@ -25,6 +25,7 @@ import { EmbeddedAppWorkspace } from './EmbeddedAppWorkspace';
 interface StudioToolsLabProps {
   activeModule: CareerModule;
   platformMode: 'macos' | 'windows';
+  hostedWeb?: boolean;
   hasAfterEffects: boolean;
   onToggleHasAfterEffects: (val: boolean) => void;
   initialLabMode?: 'embedded' | 'motion' | 'code' | 'ae_guide';
@@ -153,6 +154,7 @@ function cubicBezierY(t: number, p1y: number, p2y: number): number {
 export const StudioToolsLab: React.FC<StudioToolsLabProps> = ({
   activeModule,
   platformMode,
+  hostedWeb = false,
   hasAfterEffects,
   onToggleHasAfterEffects,
   initialLabMode = 'embedded',
@@ -188,6 +190,7 @@ export const StudioToolsLab: React.FC<StudioToolsLabProps> = ({
   const curve = CURVE_PRESETS[curvePreset];
 
   const refreshToolsStatus = async () => {
+    if (hostedWeb) return;
     setCheckingTools(true);
     try {
       const tools = await fetchToolsStatus();
@@ -198,8 +201,10 @@ export const StudioToolsLab: React.FC<StudioToolsLabProps> = ({
   };
 
   useEffect(() => {
-    void refreshToolsStatus();
-  }, []);
+    if (!hostedWeb) {
+      void refreshToolsStatus();
+    }
+  }, [hostedWeb]);
 
   useEffect(() => {
     setLabMode((prev) =>
@@ -373,7 +378,20 @@ export const StudioToolsLab: React.FC<StudioToolsLabProps> = ({
           </div>
         </div>
 
-        {/* 1-Click Automatic Installer Card */}
+        {/* 1-Click Automatic Installer Card (or Hosted Web Zero-Install Notice) */}
+        {hostedWeb ? (
+          <div className="p-4 lux-card rounded-2xl bg-[#1F4A3A] border-2 border-emerald-400/70 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 text-[0.84375rem] font-bold text-emerald-200">
+                <ShieldCheck className="w-4 h-4 text-emerald-300" />
+                <span>Hosted Web Mode · Zero Installs on Your PC</span>
+              </div>
+              <p className="text-[0.78125rem] text-ink leading-relaxed">
+                This site runs 100% in your browser. Nothing is installed, and when you close the browser tab, zero background processes or files remain on your PC. Open any free app below in the web whenever you want to practice.
+              </p>
+            </div>
+          </div>
+        ) : (
         <div className="p-4 lux-card rounded-2xl bg-champagne-soft/55 border-2 border-[#E8C87E]/90 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="space-y-1">
             <div className="flex items-center gap-2 text-[0.84375rem] font-bold text-ink">
@@ -409,6 +427,7 @@ export const StudioToolsLab: React.FC<StudioToolsLabProps> = ({
             </button>
           </div>
         </div>
+        )}
 
         {installMsg && (
           <div className="p-3.5 rounded-xl bg-alabaster-canvas border-2 border-[#E8C87E]/90 text-[0.78125rem] font-mono text-ink whitespace-pre-wrap">

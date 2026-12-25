@@ -1,6 +1,7 @@
 import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
-import { Download, Loader2, X } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
 import { OverviewDashboard } from './components/OverviewDashboard';
+import { PasscodeGate } from './components/PasscodeGate';
 import { StudioErrorBoundary } from './components/StudioErrorBoundary';
 import { StudioShell } from './components/StudioShell';
 
@@ -46,12 +47,20 @@ import {
   MOTION_PHASES,
 } from './data/motionCurriculum';
 import {
+  exportProgressBackup,
+  fetchAuthStatus,
   fetchBackendProgress,
   fetchRuntimePlatform,
+  importProgressBackup,
   loadLocalProgress,
+  logoutPasscode,
   syncProgressToBackend,
-  triggerWindowsAutoInstall,
 } from './lib/api';
+import {
+  applySafeModeToDom,
+  loadSafeMode,
+  saveSafeMode,
+} from './lib/lowPowerMode';
 import {
   CareerModule,
   GradeReport,
@@ -71,9 +80,13 @@ export default function App() {
   const [glossaryQuery, setGlossaryQuery] = useState('');
   const [senseiOpen, setSenseiOpen] = useState(false);
   const [senseiPrefill, setSenseiPrefill] = useState<string | null>(null);
-  const [winAutoNotice, setWinAutoNotice] = useState<string | null>(null);
   const [progress, setProgress] = useState<StudioProgressState>(() => loadLocalProgress());
   const [platformMode, setPlatformMode] = useState<'macos' | 'windows'>('macos');
+  const [hostedWeb, setHostedWeb] = useState<boolean>(false);
+  const [safeMode, setSafeMode] = useState<boolean>(() => loadSafeMode());
+  const [authChecked, setAuthChecked] = useState<boolean>(false);
+  const [passcodeRequired, setPasscodeRequired] = useState<boolean>(false);
+  const [authenticated, setAuthenticated] = useState<boolean>(true);
   const [macSkipForward, setMacSkipForward] = useState<boolean>(true);
   const [hasAfterEffects, setHasAfterEffects] = useState<boolean>(() => {
     try {
@@ -112,29 +125,46 @@ export default function App() {
   );
 
   useEffect(() => {
-    void fetchRuntimePlatform().then((info) => {
-      setPlatformMode(info.platform);
-      if (info.platform === 'windows') {
-        const key = 'gemini_prism_win_autodownload_v1';
-        const alreadyRan = localStorage.getItem(key);
-        if (!alreadyRan) {
-          localStorage.setItem(key, '1');
-          setWinAutoNotice(
-            'Checking your Windows PC for missing free apps (already-installed apps are skipped automatically). Figma Web, Rive, Lottie Creator, Meta Ad Library, Vercel, and GitHub all run live inside Tools & Live Apps, and whenever a lesson uses a native desktop app like VS Code, DaVinci Resolve, or Cavalry, we guide you step-by-step.'
-          );
-          void triggerWindowsAutoInstall().then((res) => {
-            if (res?.message) {
-              setWinAutoNotice(
-                `${res.message} Everything that can run inside GMNI PRSM (Figma, Rive, Lottie, Meta Ad Library, Vercel, GitHub, and Live AI Voice Interviews) runs right here in the app.`
-              );
-            }
-          });
-        }
-      }
-    });
+    applySafeModeToDom(safeMode);
+    saveSafeMode(safeMode);
+  }, [safeMode]);
+
+  useEffect(() => {
+    const onAuthReq = () => {
+      setPasscodeRequired(true);
+      setAuthenticated(false);
+    };
+    window.addEventListener('gmni-auth-required', onAuthReq);
+    return () => window.removeEventListener('gmni-auth-required', onAuthReq);
   }, []);
 
   useEffect(() => {
+    let active = true;
+    const initAuthAndPlatform = async () => {
+      const info = await fetchRuntimePlatform();
+      if (!active) return;
+      setPlatformMode(info.platform);
+      setHostedWeb(info.hostedWeb);
+      setPasscodeRequired(info.passcodeRequired);
+
+      const auth = await fetchAuthStatus();
+      if (!active) return;
+      if (auth) {
+        setPasscodeRequired(auth.required);
+        setAuthenticated(!auth.required || auth.authenticated);
+      } else {
+        setAuthenticated(true);
+      }
+      setAuthChecked(true);
+    };
+    void initAuthAndPlatform();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!authChecked || (passcodeRequired && !authenticated)) return;
     void fetchBackendProgress().then((res) => {
       if (!res) return;
       setProgress((prev) => {
@@ -184,7 +214,7 @@ export default function App() {
         return merged;
       });
     });
-  }, []);
+  }, [authChecked, passcodeRequired, authenticated]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -202,6 +232,7 @@ export default function App() {
 
   // MvttGPT-style live cursor-tracking specular glass sheen (--mx / --my)
   useEffect(() => {
+    if (safeMode) return;
     let rafId = 0;
     let lastTarget: HTMLElement | null = null;
     let lastX = 0;
@@ -229,7 +260,7 @@ export default function App() {
       window.removeEventListener('pointermove', onPointerMove);
       if (rafId) cancelAnimationFrame(rafId);
     };
-  }, []);
+  }, [safeMode]);
 
   const openGlossary = (tab: 'glossary' | 'tools' = 'glossary', initialQuery = '') => {
     setGlossaryTab(tab);
@@ -478,7 +509,74 @@ export default function App() {
     }));
   };
 
+  const handleExportProgress = async () => {
+    let bundle: Record<string, unknown> = {
+      schema_version: 1,
+      exported_at: new Date().toISOString(),
+      state: progress,
+      grade_reports: progress.gradeReports,
+    };
+    try {
+      const remote = await exportProgressBackup();
+      bundle = remote;
+    } catch {
+      // fall back to local progress snapshot
+    }
+    const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `gmni-prsm-progress-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const handleImportProgressFile = async (file: File) => {
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const rawState = parsed && typeof parsed.state === 'object' ? parsed.state : parsed;
+      const rawReports: GradeReport[] = Array.isArray(parsed?.grade_reports)
+        ? parsed.grade_reports
+        : Array.isArray(rawState?.gradeReports)
+        ? rawState.gradeReports
+        : [];
+      setProgress((prev) => {
+        const repMap = new Map<string, GradeReport>();
+        for (const r of [...prev.gradeReports, ...rawReports]) {
+          if (r && r.id) repMap.set(r.id, r);
+        }
+        const merged: StudioProgressState = {
+          ...prev,
+          ...(rawState && typeof rawState === 'object' ? rawState : {}),
+          completedLessonIds: Array.from(
+            new Set([...prev.completedLessonIds, ...(rawState?.completedLessonIds || [])])
+          ),
+          completedDemoPrompts: Array.from(
+            new Set([...prev.completedDemoPrompts, ...(rawState?.completedDemoPrompts || [])])
+          ),
+          gradeReports: Array.from(repMap.values()),
+          updatedAt: new Date().toISOString(),
+        };
+        void syncProgressToBackend(merged);
+        return merged;
+      });
+      await importProgressBackup(parsed).catch(() => {});
+    } catch {
+      // ignore invalid JSON file silently
+    }
+  };
+
+  const handleLogout = async () => {
+    await logoutPasscode();
+    setAuthenticated(false);
+  };
+
   const currentLesson = allModuleLessons.find((l) => l.id === selectedLessonId);
+
+  if (authChecked && passcodeRequired && !authenticated) {
+    return <PasscodeGate onUnlocked={() => setAuthenticated(true)} />;
+  }
 
   return (
     <>
@@ -501,32 +599,15 @@ export default function App() {
         strictProgression={strictProgression}
         macSkipForward={macSkipForward}
         onToggleMacSkipForward={() => setMacSkipForward((v) => !v)}
+        safeMode={safeMode}
+        onToggleSafeMode={() => setSafeMode((v) => !v)}
+        hostedWeb={hostedWeb}
+        onExportProgress={() => void handleExportProgress()}
+        onImportProgressFile={(f) => void handleImportProgressFile(f)}
+        passcodeRequired={passcodeRequired}
+        onLogout={() => void handleLogout()}
         lockedViews={lockedViews}
       >
-        {platformMode === 'windows' && winAutoNotice && (
-          <div className="mb-5 p-4 lux-card rounded-2xl bg-[#8B5CF6]/14 border-2 border-[#8B5CF6]/55 flex items-start justify-between gap-3 spring-enter">
-            <div className="flex items-start gap-3">
-              <div className="w-8 h-8 rounded-xl bg-[#8B5CF6]/20 border-2 border-[#8B5CF6]/55 flex items-center justify-center shrink-0 mt-0.5">
-                <Download className="w-4 h-4 text-[#C4B5FD]" />
-              </div>
-              <div className="space-y-1">
-                <div className="font-mono text-[0.6875rem] uppercase tracking-wider text-[#C4B5FD] font-semibold">
-                  Windows Automatic Free Toolkit Active
-                </div>
-                <p className="text-[0.8125rem] text-ink leading-relaxed">{winAutoNotice}</p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setWinAutoNotice(null)}
-              aria-label="Dismiss notice"
-              className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-[#F0D49A]/[0.06] shrink-0"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        )}
-
         {activeView === 'overview' && (
           <OverviewDashboard
             activeModule={activeModule}
@@ -583,6 +664,7 @@ export default function App() {
           <StudioToolsLab
             activeModule={activeModule}
             platformMode={platformMode}
+            hostedWeb={hostedWeb}
             hasAfterEffects={hasAfterEffects}
             onToggleHasAfterEffects={setHasAfterEffects}
             labModeTrigger={labModeTrigger}

@@ -809,3 +809,49 @@ textarea[class*="bg-transparent"]:focus-visible {
   box-shadow: none !important;
   outline: none !important;
 }
+
+/* ---- 2015 / Low-Power PC Safe Mode (zero GPU blur/animation/compositor spikes) ---- */
+html[data-safe-mode='true'] .alabaster-stage {
+  background-attachment: scroll !important;
+  background-image: linear-gradient(180deg, #35274B 0%, #2B1F42 100%) !important;
+}
+html[data-safe-mode='true'] .glass-island,
+html[data-safe-mode='true'] [class*='backdrop-blur'] {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+html[data-safe-mode='true'] .glass-island {
+  background: #3B2B54 !important;
+  border: 2px solid rgba(232, 200, 126, 0.78) !important;
+  box-shadow: none !important;
+}
+html[data-safe-mode='true'] .glass-rail {
+  background: #231639 !important;
+  border: 2px solid rgba(232, 200, 126, 0.78) !important;
+  box-shadow: none !important;
+}
+html[data-safe-mode='true'] .hero-card,
+html[data-safe-mode='true'] .studio-deck,
+html[data-safe-mode='true'] .prism-card,
+html[data-safe-mode='true'] .lux-card {
+  clip-path: none !important;
+  box-shadow: none !important;
+  transition: none !important;
+}
+html[data-safe-mode='true'] .champagne-btn {
+  clip-path: none !important;
+  box-shadow: none !important;
+}
+html[data-safe-mode='true'] .lux-card::after,
+html[data-safe-mode='true'] .studio-deck::after,
+html[data-safe-mode='true'] .prism-card::after,
+html[data-safe-mode='true'] .prism-bar::after,
+html[data-safe-mode='true'] .window-edge-frame {
+  display: none !important;
+}
+html[data-safe-mode='true'] *,
+html[data-safe-mode='true'] *::before,
+html[data-safe-mode='true'] *::after {
+  animation: none !important;
+  transition-duration: 0ms !important;
+}

@@ -1,4 +1,5 @@
 import {
+  apiFetchLocalVoice,
   synthesizeCloudVoice,
   synthesizeCloudVoiceStream,
   VoiceStyleParam,
@@ -19,7 +20,6 @@ const STORAGE_KEY = 'gmni_hover_read_enabled_v1';
 const MAX_CACHE_ENTRIES = 160;
 const FIRST_CHUNK_MAX = 130;
 const NEXT_CHUNK_MAX = 200;
-const MAX_CHUNKS = 10;
 
 function splitSingleLongSentence(sentence: string, maxChars: number): string[] {
   const parts: string[] = [];
@@ -49,7 +49,6 @@ function splitIntoChunks(text: string): string[] {
     } else {
       units.push(s);
     }
-    if (units.length >= MAX_CHUNKS * 2) break;
   }
 
   const chunks: string[] = [];
@@ -64,12 +63,29 @@ function splitIntoChunks(text: string): string[] {
       chunks.push(current);
       current = u;
     }
-    if (chunks.length >= MAX_CHUNKS) break;
   }
-  if (current && chunks.length < MAX_CHUNKS) {
+  if (current) {
     chunks.push(current);
   }
   return chunks;
+}
+
+async function isValidAudioBlob(blob: Blob): Promise<boolean> {
+  if (!blob || blob.size < 44) return false;
+  try {
+    const head = new Uint8Array(await blob.slice(0, 4).arrayBuffer());
+    if (head.length < 4) return false;
+    // WAV: "RIFF"
+    if (head[0] === 0x52 && head[1] === 0x49 && head[2] === 0x46 && head[3] === 0x46) return true;
+    // MP3: "ID3" or frame sync 0xFF 0xE0 mask
+    if (head[0] === 0x49 && head[1] === 0x44 && head[2] === 0x33) return true;
+    if (head[0] === 0xff && (head[1] & 0xe0) === 0xe0) return true;
+    // OGG: "OggS"
+    if (head[0] === 0x4f && head[1] === 0x67 && head[2] === 0x67 && head[3] === 0x53) return true;
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 function base64ToBlobUrl(b64: string, mimeType: string): string {
@@ -102,6 +118,7 @@ class NeuralVoiceController {
   private lastKey = '';
   private seq = 0;
   private pendingUrl: string | null = null;
+  private cancelPlayback: (() => void) | null = null;
   private listeners = new Set<(state: VoicePlayerState) => void>();
 
   constructor() {
@@ -203,6 +220,12 @@ class NeuralVoiceController {
   stop() {
     this.seq += 1;
     this.pendingUrl = null;
+    this.needsUnlock = false;
+    if (this.cancelPlayback) {
+      const cancel = this.cancelPlayback;
+      this.cancelPlayback = null;
+      cancel();
+    }
     if (this.abortCtrl) {
       try {
         this.abortCtrl.abort();
@@ -229,6 +252,51 @@ class NeuralVoiceController {
     this.emit();
   }
 
+  private async speakLocal(chunk: string, mySeq: number): Promise<boolean> {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return false;
+    const synth = window.speechSynthesis;
+    const voices = synth.getVoices().filter((v) => v.localService);
+    const voice = voices.find((v) => /^en[-_]/i.test(v.lang)) || voices[0];
+    if (!voice || this.seq !== mySeq) return false;
+    return new Promise((resolve) => {
+      const utterance = new SpeechSynthesisUtterance(chunk);
+      utterance.voice = voice;
+      utterance.lang = voice.lang;
+      let done = false;
+      const finish = (ok: boolean) => {
+        if (done) return;
+        done = true;
+        clearTimeout(startTimer);
+        clearTimeout(endTimer);
+        this.cancelPlayback = null;
+        resolve(ok);
+      };
+      const startTimer = window.setTimeout(() => {
+        synth.cancel();
+        finish(false);
+      }, 2500);
+      const endTimer = window.setTimeout(() => {
+        synth.cancel();
+        finish(false);
+      }, Math.max(15000, chunk.length * 250));
+      this.cancelPlayback = () => {
+        synth.cancel();
+        finish(false);
+      };
+      utterance.onstart = () => {
+        clearTimeout(startTimer);
+        if (this.seq !== mySeq) return;
+        this.providerLabel = 'Local system voice';
+        this.isLoading = false;
+        this.isSpeaking = true;
+        this.emit();
+      };
+      utterance.onend = () => finish(this.seq === mySeq);
+      utterance.onerror = () => finish(false);
+      try { synth.speak(utterance); } catch { finish(false); }
+    });
+  }
+
   private async fetchChunk(
     chunk: string,
     voice: NeuralVoiceStyle,
@@ -242,21 +310,38 @@ class NeuralVoiceController {
       return hit;
     }
 
-    // Primary: raw audio/mpeg stream endpoint (zero base64 overhead)
-    for (let attempt = 0; attempt < 2; attempt += 1) {
+    // Only try Windows local WAV endpoint when running on localhost.
+    const isLocalHost = typeof window !== 'undefined' && ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname);
+    if (isLocalHost) {
+      try {
+        const local = await apiFetchLocalVoice(chunk, signal);
+        if (local && await isValidAudioBlob(local)) {
+          const url = URL.createObjectURL(local);
+          this.setCache(key, url);
+          this.providerLabel = 'Windows system voice';
+          return url;
+        }
+      } catch {
+        if (signal.aborted) return null;
+      }
+    }
+
+    // Primary: raw audio endpoint with header validation (fallback to JSON + 2 retries for cold 2015 CPU warmup)
+    for (let attempt = 0; attempt < 3; attempt += 1) {
       if (signal.aborted) return null;
       try {
         const res = await synthesizeCloudVoiceStream({ text: chunk, voice }, signal);
         if (signal.aborted) return null;
-        if (res.blob && res.blob.size > 400) {
+        if (res.blob && (await isValidAudioBlob(res.blob))) {
           const blobUrl = URL.createObjectURL(res.blob);
           this.setCache(key, blobUrl);
           this.providerLabel = providerFriendlyLabel(res.provider);
           return blobUrl;
         }
+        throw new Error('Invalid audio stream header');
       } catch {
         if (signal.aborted) return null;
-        // Fallback to JSON endpoint once before retrying
+        // Fallback to JSON endpoint before retrying
         try {
           const jsonRes = await synthesizeCloudVoice({ text: chunk, voice }, signal);
           if (signal.aborted) return null;
@@ -269,12 +354,24 @@ class NeuralVoiceController {
         } catch {
           if (signal.aborted) return null;
         }
-        if (attempt === 0) {
-          await new Promise((r) => setTimeout(r, 150));
+        if (attempt < 2) {
+          await new Promise((r) => setTimeout(r, 350));
         }
       }
     }
     return null;
+  }
+
+  private evictUrlFromCache(blobUrl: string) {
+    for (const [k, v] of this.cache.entries()) {
+      if (v === blobUrl) {
+        this.cache.delete(k);
+        if (v.startsWith('blob:')) {
+          URL.revokeObjectURL(v);
+        }
+        break;
+      }
+    }
   }
 
   private playSingleChunk(blobUrl: string, mySeq: number): Promise<boolean> {
@@ -298,13 +395,27 @@ class NeuralVoiceController {
       this.isSpeaking = true;
       this.emit();
 
-      audio.onended = () => resolve(this.seq === mySeq);
-      audio.onerror = () => resolve(false);
+      this.cancelPlayback = () => {
+        audio.onended = null;
+        audio.onerror = null;
+        audio.pause();
+        resolve(false);
+      };
+      audio.onended = () => {
+        this.cancelPlayback = null;
+        resolve(this.seq === mySeq);
+      };
+      audio.onerror = () => {
+        this.cancelPlayback = null;
+        this.evictUrlFromCache(blobUrl);
+        resolve(false);
+      };
       audio.play().catch((err) => {
         if (this.seq !== mySeq) {
           resolve(false);
           return;
         }
+        this.cancelPlayback = null;
         this.isSpeaking = false;
         if (err && err.name === 'NotAllowedError') {
           this.needsUnlock = true;
@@ -332,7 +443,7 @@ class NeuralVoiceController {
     if (!cleaned) return null;
 
     const voice: NeuralVoiceStyle = opts?.voice || 'narrator_anime_girl';
-    const chunks = splitIntoChunks(cleaned.slice(0, 1400));
+    const chunks = splitIntoChunks(cleaned);
     if (!chunks.length) return null;
 
     const fullKey = `${voice}:${chunks[0]}:${cleaned.length}`;
@@ -354,6 +465,7 @@ class NeuralVoiceController {
     this.isLoading = true;
     this.emit();
 
+    // Prioritize backend neural voice (Gemini Leda / Pocket TTS) so every computer hears the same voice.
     let firstUrl: string | null = null;
     let nextPromise: Promise<string | null> | null = this.fetchChunk(
       chunks[0],
@@ -364,7 +476,15 @@ class NeuralVoiceController {
     for (let i = 0; i < chunks.length; i += 1) {
       if (this.seq !== mySeq || ctrl.signal.aborted) return firstUrl;
       const url = nextPromise ? await nextPromise : null;
-      if (this.seq !== mySeq || ctrl.signal.aborted || !url) break;
+      if (this.seq !== mySeq || ctrl.signal.aborted) return firstUrl;
+
+      if (!url) {
+        const localOk = await this.speakLocal(chunks[i], mySeq);
+        if (!localOk) break;
+        nextPromise = i + 1 < chunks.length ? this.fetchChunk(chunks[i + 1], voice, ctrl.signal) : null;
+        continue;
+      }
+
       if (i === 0) firstUrl = url;
 
       // Prefetch next chunk immediately while current chunk plays
@@ -375,7 +495,11 @@ class NeuralVoiceController {
       }
 
       const ok = await this.playSingleChunk(url, mySeq);
-      if (!ok) break;
+      if (!ok) {
+        if (this.needsUnlock || this.seq !== mySeq || ctrl.signal.aborted) break;
+        const localOk = await this.speakLocal(chunks[i], mySeq);
+        if (!localOk) break;
+      }
     }
 
     if (this.seq === mySeq) {
