@@ -38,10 +38,10 @@ COPY backend/requirements.txt /app/backend/requirements.txt
 RUN pip install --no-cache-dir --upgrade pip \
     && pip install --no-cache-dir -r /app/backend/requirements.txt --extra-index-url https://download.pytorch.org/whl/cpu
 
-# Copy backend code, bundled Leda voice state (if present), and built frontend
+# Copy backend code and built frontend (bundled_tts dir created empty for cloud/Render builds)
 COPY backend/app /app/backend/app
 COPY backend/server_standalone.py /app/backend/server_standalone.py
-COPY backend/bundled_tts /app/backend/bundled_tts
+RUN mkdir -p /app/backend/bundled_tts
 COPY --from=frontend-builder /build/frontend/dist /app/frontend/dist
 
 RUN mkdir -p /app/data /app/cache/tts /app/cache/huggingface /app/uploads \
