@@ -1,0 +1,37 @@
+# GMNI PRSM Design/Developer Mastery Accelerator
+
+Cross-platform desktop AI career accelerator (macOS & Windows) engineered to take self-taught designers and developers to portfolio-ready, hireable output across two structured tracks:
+
+1. **Motion & Paid-Ad Designer** (6 phases, ground-up lessons, Figma-to-After-Effects pipelines, Rive/Lottie state machines, 6 flagship portfolio deliverables, strict 0-100 rubric grading)
+2. **Creative Developer** (6 phases, modern CSS/TypeScript/React, GSAP ScrollTrigger, Framer Motion springs, Three.js/GLSL shaders, Lighthouse 90+ & accessibility, 5 flagship portfolio deliverables)
+
+## Core Architecture
+
+- **Single-Process Hybrid App (`backend/app/main.py`):** FastAPI serves both the REST/streaming AI APIs (`/api/*`) and the compiled React + TypeScript frontend (`frontend/dist`) mounted on `/`, wrapped in an Electron desktop shell (`desktop/main.js`).
+- **Multimodal Vision Portfolio Grader (`backend/app/ai_engine.py`):** Evaluates uploaded portfolio screenshots and project proofs against strict Pydantic v2 rubric schemas (`GradeReport`), tracking v1 -> v2 -> v3 score progression in SQLite (`backend/app/database.py`).
+- **Live Voice Interviewer & Offline CPU Neural TTS (`backend/app/interview_engine.py`, `backend/app/ai_arsenal_engine.py`):** Pairs Whisper speech-to-text transcription and multi-turn interview grading with streaming neural TTS (`/api/ai/tts/stream`) and offline CPU-only Kyutai Pocket TTS voice cloning via `.safetensors` weights.
+- **30 Structured-JSON AI Copilot Tools (`backend/app/ai_arsenal_engine.py`):** Purpose-built creative and engineering copilots (hook/storyboard generators, easing/physics translators, ATS resume scanner, timed take-home test simulator, 1-click HTML case study exporter).
+- **Cross-Platform Packaging (`desktop/`):** Signed macOS `.app` bundle (`desktop/package-mac.sh`) and zero-prerequisite 1-click Windows installer (`desktop/package-windows.sh`) with OS-aware sequential progression gating.
+
+## Local Setup
+
+### 1. Backend (FastAPI)
+```bash
+cd backend
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env   # Add your GEMINI_API_KEY / OPENAI_API_KEY
+python3 server_standalone.py
+```
+
+### 2. Frontend (React + TypeScript + Vite)
+```bash
+cd frontend
+npm install
+npm run build
+```
+
+### 3. Desktop Packaging
+- **macOS:** `cd desktop && bash package-mac.sh`
+- **Windows Installer Zip:** `cd desktop && bash package-windows.sh`

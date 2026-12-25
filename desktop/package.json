@@ -1,0 +1,80 @@
+{
+  "name": "alx-career-studio-desktop",
+  "productName": "GMNI PRSM Design/Developer Mastery Accelerator",
+  "version": "1.0.0",
+  "description": "GMNI PRSM Design/Developer Mastery Accelerator — desktop app for macOS & Windows",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "pack:mac": "bash ./package-mac.sh",
+    "dist:win": "electron-builder --win nsis portable"
+  },
+  "build": {
+    "appId": "com.alx.careerstudio",
+    "productName": "GMNI PRSM Design/Developer Mastery Accelerator",
+    "directories": {
+      "output": "../dist-desktop"
+    },
+    "files": [
+      "main.js",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../frontend/dist",
+        "to": "frontend/dist"
+      },
+      {
+        "from": "../backend",
+        "to": "backend",
+        "filter": [
+          "**/*",
+          "!**/.env",
+          "!**/.env.*",
+          "!**/__pycache__/**",
+          "!**/*.pyc"
+        ]
+      },
+      {
+        "from": "install-free-tools-windows.ps1",
+        "to": "desktop/install-free-tools-windows.ps1"
+      },
+      {
+        "from": "install-free-tools-mac.sh",
+        "to": "desktop/install-free-tools-mac.sh"
+      },
+      {
+        "from": "../assets/icon.ico",
+        "to": "assets/icon.ico"
+      },
+      {
+        "from": "../assets/icon.png",
+        "to": "assets/icon.png"
+      }
+    ],
+    "mac": {
+      "category": "public.app-category.education",
+      "target": [
+        "dir",
+        "dmg"
+      ]
+    },
+    "win": {
+      "icon": "../assets/icon.ico",
+      "target": [
+        "nsis",
+        "portable"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "shortcutName": "GMNI PRSM Design/Developer Mastery Accelerator"
+    }
+  },
+  "devDependencies": {
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8"
+  }
+}

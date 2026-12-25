@@ -1,0 +1,42 @@
+# Secrets & local environment
+.env
+.env.*
+!.env.example
+backend/.env
+backend/.env.*
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# Node / Frontend builds
+node_modules/
+frontend/dist/
+dist-desktop/
+.vite/
+
+# Local runtime data, caches, uploads, large weights & packaged bundles
+backend/data/*.db
+backend/data/*.db-*
+backend/uploads/
+backend/cache/
+backend/bundled_tts/
+*.app/
+*.zip
+*.dmg
+*.exe
+*.safetensors
+
+# Backup folders
+*-backup-*
+src-backup-*
+backend-backup-*
+
+# OS junk
+.DS_Store
+Thumbs.db
+
+*.backup-*
