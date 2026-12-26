@@ -18,8 +18,10 @@ export interface VoicePlayerState {
 
 const STORAGE_KEY = 'gmni_hover_read_enabled_v1';
 const MAX_CACHE_ENTRIES = 160;
-const FIRST_CHUNK_MAX = 130;
-const NEXT_CHUNK_MAX = 200;
+const IS_HOSTED_WEB = typeof window !== 'undefined' && !['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname);
+// On hosted web (Render), batch full paragraphs into 1 Gemini Leda call instead of burning RPM on tiny 130-char chunks.
+const FIRST_CHUNK_MAX = IS_HOSTED_WEB ? 1200 : 180;
+const NEXT_CHUNK_MAX = IS_HOSTED_WEB ? 1400 : 260;
 
 function splitSingleLongSentence(sentence: string, maxChars: number): string[] {
   const parts: string[] = [];
@@ -252,49 +254,9 @@ class NeuralVoiceController {
     this.emit();
   }
 
-  private async speakLocal(chunk: string, mySeq: number): Promise<boolean> {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return false;
-    const synth = window.speechSynthesis;
-    const voices = synth.getVoices().filter((v) => v.localService);
-    const voice = voices.find((v) => /^en[-_]/i.test(v.lang)) || voices[0];
-    if (!voice || this.seq !== mySeq) return false;
-    return new Promise((resolve) => {
-      const utterance = new SpeechSynthesisUtterance(chunk);
-      utterance.voice = voice;
-      utterance.lang = voice.lang;
-      let done = false;
-      const finish = (ok: boolean) => {
-        if (done) return;
-        done = true;
-        clearTimeout(startTimer);
-        clearTimeout(endTimer);
-        this.cancelPlayback = null;
-        resolve(ok);
-      };
-      const startTimer = window.setTimeout(() => {
-        synth.cancel();
-        finish(false);
-      }, 2500);
-      const endTimer = window.setTimeout(() => {
-        synth.cancel();
-        finish(false);
-      }, Math.max(15000, chunk.length * 250));
-      this.cancelPlayback = () => {
-        synth.cancel();
-        finish(false);
-      };
-      utterance.onstart = () => {
-        clearTimeout(startTimer);
-        if (this.seq !== mySeq) return;
-        this.providerLabel = 'Local system voice';
-        this.isLoading = false;
-        this.isSpeaking = true;
-        this.emit();
-      };
-      utterance.onend = () => finish(this.seq === mySeq);
-      utterance.onerror = () => finish(false);
-      try { synth.speak(utterance); } catch { finish(false); }
-    });
+  // Never fall back to robotic browser speechSynthesis — always keep Gemini Leda.
+  private async speakLocal(_chunk: string, _mySeq: number): Promise<boolean> {
+    return false;
   }
 
   private async fetchChunk(
@@ -326,8 +288,8 @@ class NeuralVoiceController {
       }
     }
 
-    // Primary: raw audio endpoint with header validation (fallback to JSON + 2 retries for cold 2015 CPU warmup)
-    for (let attempt = 0; attempt < 3; attempt += 1) {
+    // Primary: raw audio stream endpoint (single clean call per attempt to avoid burning Gemini RPM)
+    for (let attempt = 0; attempt < 2; attempt += 1) {
       if (signal.aborted) return null;
       try {
         const res = await synthesizeCloudVoiceStream({ text: chunk, voice }, signal);
@@ -341,21 +303,22 @@ class NeuralVoiceController {
         throw new Error('Invalid audio stream header');
       } catch {
         if (signal.aborted) return null;
-        // Fallback to JSON endpoint before retrying
-        try {
-          const jsonRes = await synthesizeCloudVoice({ text: chunk, voice }, signal);
-          if (signal.aborted) return null;
-          if (jsonRes.ok && jsonRes.audio_base64 && jsonRes.mime_type) {
-            const blobUrl = base64ToBlobUrl(jsonRes.audio_base64, jsonRes.mime_type);
-            this.setCache(key, blobUrl);
-            this.providerLabel = providerFriendlyLabel(jsonRes.provider_used);
-            return blobUrl;
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, IS_HOSTED_WEB ? 2000 : 400));
+        } else {
+          // Final fallback to JSON endpoint once
+          try {
+            const jsonRes = await synthesizeCloudVoice({ text: chunk, voice }, signal);
+            if (signal.aborted) return null;
+            if (jsonRes.ok && jsonRes.audio_base64 && jsonRes.mime_type) {
+              const blobUrl = base64ToBlobUrl(jsonRes.audio_base64, jsonRes.mime_type);
+              this.setCache(key, blobUrl);
+              this.providerLabel = providerFriendlyLabel(jsonRes.provider_used);
+              return blobUrl;
+            }
+          } catch {
+            if (signal.aborted) return null;
           }
-        } catch {
-          if (signal.aborted) return null;
-        }
-        if (attempt < 2) {
-          await new Promise((r) => setTimeout(r, 350));
         }
       }
     }

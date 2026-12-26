@@ -121,7 +121,7 @@ _TTS_MEM_CACHE_MAX = 128
 _TTS_DISK_CACHE_MAX = 500
 _TTS_LOCK = threading.Lock()
 _TTS_MEM_CACHE: "OrderedDict[str, Tuple[bytes, str, str]]" = OrderedDict()
-_GEMINI_TTS_COOLDOWN_UNTIL: float = 0.0
+_GEMINI_TTS_MODEL_COOLDOWN: Dict[str, float] = {}
 
 # Thread-safe singleton local Kyutai Pocket TTS (CPU-only cloned Gemini Leda voice)
 _POCKET_LOAD_LOCK = threading.Lock()
@@ -427,16 +427,8 @@ def _synthesize_pocket_tts_local(clipped: str) -> Optional[Tuple[bytes, str, str
     return wav_bytes, "audio/wav", "pocket_tts_leda_local"
 
 
-def _synthesize_gemini_leda(clipped: str) -> Optional[Tuple[bytes, str, str]]:
-    """Priority 3 (only when local pocket_tts is unavailable): Gemini Leda API with 10-min 429 cooldown."""
-    global _GEMINI_TTS_COOLDOWN_UNTIL
-    gemini_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
-    if not gemini_key:
-        return None
-    with _TTS_LOCK:
-        if time.time() < _GEMINI_TTS_COOLDOWN_UNTIL:
-            return None
-    tts_model = (os.environ.get("GMNI_GEMINI_TTS_MODEL") or "gemini-2.5-flash-preview-tts").strip()
+def _call_gemini_leda_once(gemini_key: str, tts_model: str, clipped: str) -> Tuple[Optional[Tuple[bytes, str, str]], int]:
+    """Single attempt to synthesize Gemini Leda audio. Returns ((bytes, mime, provider) | None, http_status)."""
     tts_url = gemini_generate_url(tts_model)
     style_prefix = (
         "Say the following in a super cute, upbeat, playful, expressive anime-inspired young female voice. "
@@ -460,7 +452,7 @@ def _synthesize_gemini_leda(clipped: str) -> Optional[Tuple[bytes, str, str]]:
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=12) as resp:
+        with urllib.request.urlopen(req, timeout=30) as resp:
             body = json.loads(resp.read().decode("utf-8", errors="replace"))
             part = body["candidates"][0]["content"]["parts"][0]["inlineData"]
             raw_b64 = part.get("data") or ""
@@ -469,14 +461,55 @@ def _synthesize_gemini_leda(clipped: str) -> Optional[Tuple[bytes, str, str]]:
                 raw_bytes = base64.b64decode(raw_b64)
                 if "l16" in mime or "pcm" in mime:
                     wav_bytes = _pcm16_to_wav_bytes(raw_bytes, sample_rate=24000, channels=1)
-                    return wav_bytes, "audio/wav", "gemini_neural_tts"
-                return raw_bytes, mime, "gemini_neural_tts"
+                    return (wav_bytes, "audio/wav", "gemini_neural_tts"), 200
+                return (raw_bytes, mime, "gemini_neural_tts"), 200
+        return None, 500
     except urllib.error.HTTPError as exc:
-        if exc.code in (429, 403):
-            with _TTS_LOCK:
-                _GEMINI_TTS_COOLDOWN_UNTIL = time.time() + 600.0
+        return None, int(exc.code or 500)
     except Exception:
-        pass
+        return None, 500
+
+
+def _synthesize_gemini_leda(clipped: str) -> Optional[Tuple[bytes, str, str]]:
+    """Synthesize Gemini Leda with multi-model fallback (Flash -> Pro) and brief retry instead of a 10-min lockout."""
+    gemini_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
+    if not gemini_key:
+        return None
+
+    primary = (os.environ.get("GMNI_GEMINI_TTS_MODEL") or "gemini-2.5-flash-preview-tts").strip()
+    models: List[str] = [primary]
+    for fallback_model in ("gemini-2.5-flash-preview-tts", "gemini-2.5-pro-preview-tts"):
+        if fallback_model not in models:
+            models.append(fallback_model)
+
+    now = time.time()
+    for m in models:
+        with _TTS_LOCK:
+            cool_until = _GEMINI_TTS_MODEL_COOLDOWN.get(m, 0.0)
+        if now < cool_until:
+            continue
+        hit, code = _call_gemini_leda_once(gemini_key, m, clipped)
+        if hit is not None:
+            return hit
+        if code == 429:
+            with _TTS_LOCK:
+                _GEMINI_TTS_MODEL_COOLDOWN[m] = time.time() + 18.0
+        elif code in (500, 502, 503, 504):
+            time.sleep(1.0)
+            hit2, _ = _call_gemini_leda_once(gemini_key, m, clipped)
+            if hit2 is not None:
+                return hit2
+
+    time.sleep(2.5)
+    for m in models:
+        hit, code = _call_gemini_leda_once(gemini_key, m, clipped)
+        if hit is not None:
+            with _TTS_LOCK:
+                _GEMINI_TTS_MODEL_COOLDOWN.pop(m, None)
+            return hit
+        if code == 429:
+            with _TTS_LOCK:
+                _GEMINI_TTS_MODEL_COOLDOWN[m] = time.time() + 15.0
     return None
 
 
