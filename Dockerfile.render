@@ -1,0 +1,48 @@
+# Lightweight Multi-stage Dockerfile for Render Free Tier (512 MB RAM)
+# Skips local PyTorch / Pocket TTS (~1 GB) and uses cloud Gemini Leda TTS instead.
+
+# --- Stage 1: Build React/Vite frontend ---
+FROM node:20-slim AS frontend-builder
+WORKDIR /build/frontend
+COPY frontend/package*.json ./
+RUN npm ci
+COPY frontend/ ./
+RUN npm run build
+
+# --- Stage 2: Lightweight FastAPI backend ---
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    GMNI_HOSTED_WEB=1 \
+    GMNI_DISABLE_LOCAL_POCKET_TTS=1 \
+    ALX_HOST=0.0.0.0 \
+    PORT=10000 \
+    GMNI_DATA_DIR=/app/data \
+    GMNI_TTS_CACHE_DIR=/app/cache/tts \
+    GMNI_UPLOAD_DIR=/app/uploads
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN useradd -m -u 1000 user
+WORKDIR /app
+
+COPY backend/requirements-render.txt /app/backend/requirements-render.txt
+RUN pip install --no-cache-dir --upgrade pip \
+    && pip install --no-cache-dir -r /app/backend/requirements-render.txt
+
+COPY backend/app /app/backend/app
+COPY backend/server_standalone.py /app/backend/server_standalone.py
+RUN mkdir -p /app/backend/bundled_tts
+COPY --from=frontend-builder /build/frontend/dist /app/frontend/dist
+
+RUN mkdir -p /app/data /app/cache/tts /app/uploads \
+    && chown -R user:user /app
+
+USER user
+WORKDIR /app/backend
+EXPOSE 10000
+
+CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-10000}"]

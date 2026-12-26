@@ -8,4 +8,4 @@ python-dotenv>=1.0.1
 numpy>=1.26.0
 pocket-tts
 scipy
-"tokenizers<1.0"
+tokenizers<1.0
