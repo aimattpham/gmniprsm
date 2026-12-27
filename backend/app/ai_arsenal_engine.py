@@ -15,6 +15,8 @@ import urllib.error
 import urllib.request
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
+from .observability import timed_engine
+
 from app.ai_engine import (
     DEFAULT_TIMEOUT_SECONDS,
     _strip_json_fences,
@@ -630,6 +632,7 @@ def synthesize_cloud_voice(payload: Dict[str, Any]) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Cloud Storyboard Image Generator (Cloudflare Flux -> OpenAI -> Clean SVG Card)
 # ---------------------------------------------------------------------------
+@timed_engine("generate_cloud_storyboard_image")
 def generate_cloud_storyboard_image(payload: Dict[str, Any]) -> Dict[str, Any]:
     prompt = str(payload.get("prompt") or "").strip()
     frame_label = str(payload.get("frame_label") or "Storyboard Frame").strip()
@@ -1013,6 +1016,7 @@ TOOL_SPECS: Dict[str, Dict[str, str]] = {
 }
 
 
+@timed_engine("run_arsenal_tool")
 def run_arsenal_tool(payload: Dict[str, Any]) -> Dict[str, Any]:
     tool_id = str(payload.get("tool_id") or "ad_storyboard").strip()
     module = str(payload.get("module") or "motion").strip()

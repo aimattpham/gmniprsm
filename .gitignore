@@ -40,3 +40,8 @@ backend-backup-*
 Thumbs.db
 
 *.backup-*
+
+# Runtime logs and caches
+logs/
+cache/
+.pytest_cache/

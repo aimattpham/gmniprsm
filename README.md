@@ -21,7 +21,7 @@ cd backend
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env   # Add your GEMINI_API_KEY / OPENAI_API_KEY
+cp ../.env.example .env   # Add your GEMINI_API_KEY / OPENAI_API_KEY
 python3 server_standalone.py
 ```
 
@@ -35,3 +35,41 @@ npm run build
 ### 3. Desktop Packaging
 - **macOS:** `cd desktop && bash package-mac.sh`
 - **Windows Installer Zip:** `cd desktop && bash package-windows.sh`
+
+## Architecture & Quality
+
+The FastAPI backend exposes the coaching, portfolio grading and interview engines to the React UI. SQLite stores local progress. The quality pipeline exercises the API and engines offline and builds the frontend on each push and pull request.
+
+### Backend checks
+
+From the repository root, create a lightweight environment for the offline checks.
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r backend/requirements-test.txt
+python -m pytest -q backend
+python -m pytest -q evals
+python3 evals/run.py --offline --ci-gate
+```
+
+The test environment omits optional neural audio models. The evaluation runs the actual built-in coaching and grading fallbacks with provider calls disabled. It checks response structure, rubric totals, score bounds and case-specific expectations across 25 scenarios. CI requires a 95% case pass rate. The [offline report](docs/eval-report.md) records the measured results.
+
+To regenerate the report, run `python3 evals/run.py --offline --ci-gate --report docs/eval-report.md`.
+
+For an explicitly requested provider evaluation, run `python3 evals/run.py --live --ci-gate` with your provider configuration. This can make external requests and incur charges. Live results depend on the configured provider and the case-specific checks. The offline score does not measure live model quality.
+
+### Operations and CI
+
+- `/healthz` provides liveness, `/readyz` reports readiness, and `/metrics` exposes Prometheus-format application metrics.
+- Structured JSON request logs and per-IP limits support operation of AI generation and interview routes.
+- GitHub Actions runs backend tests, evaluator tests, the offline evaluation gate, the frontend production build and the lesson video briefing tests.
+
+### Frontend checks
+
+```bash
+cd frontend
+npm ci
+npm run build
+node --test tests/lessonVideoBriefings.test.mjs
+```

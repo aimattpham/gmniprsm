@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import datetime
+from contextlib import closing
 import os
 from pathlib import Path
 import re
+import sqlite3
 from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, File, Form, Request, UploadFile
@@ -44,9 +46,12 @@ from .ai_arsenal_engine import (
     synthesize_cloud_voice,
     warm_pocket_tts_async,
 )
+from .observability import RequestObservabilityMiddleware, prometheus_text
+from .ratelimit import RateLimitMiddleware
 from .windows_speech import synthesize_windows_voice
 from .tools_helper import detect_installed_tools, launch_free_tools_installer
 from .database import (
+    _get_db_path,
     export_all_progress,
     import_all_progress,
     init_db,
@@ -70,6 +75,7 @@ warm_pocket_tts_async()
 
 app = FastAPI(title="GMNI PRSM Design/Developer Mastery Accelerator API", version="1.0.0")
 
+app.add_middleware(RateLimitMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -103,6 +109,29 @@ UPLOAD_DIR = Path(
     or str(Path(__file__).resolve().parent.parent / "uploads")
 )
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+
+
+@app.get("/healthz")
+def liveness() -> Dict[str, Any]:
+    return {"ok": True}
+
+
+@app.get("/readyz")
+def readiness() -> Any:
+    try:
+        # Read-only mode avoids creating a missing database during a probe.
+        uri = _get_db_path().resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=1.0)) as conn:
+            conn.execute("SELECT state_key FROM studio_state LIMIT 1")
+            conn.execute("SELECT id FROM grade_reports LIMIT 1")
+    except (sqlite3.Error, OSError):
+        return JSONResponse({"ok": False, "database": "unavailable"}, status_code=503)
+    return {"ok": True, "database": "ready"}
+
+
+@app.get("/metrics", include_in_schema=False)
+def metrics() -> Response:
+    return Response(prometheus_text(), media_type="text/plain; version=0.0.4")
 
 
 @app.get("/api/health")
@@ -342,6 +371,10 @@ def tools_status_endpoint() -> Dict[str, Any]:
 @app.post("/api/install-free-tools")
 def install_free_tools_endpoint() -> Dict[str, Any]:
     return launch_free_tools_installer()
+
+
+# Observe all requests, including authentication and rate-limit responses.
+app.add_middleware(RequestObservabilityMiddleware)
 
 
 # Serve built frontend static files when present

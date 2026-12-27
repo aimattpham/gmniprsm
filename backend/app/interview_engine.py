@@ -9,11 +9,14 @@ import urllib.request
 import uuid
 from typing import Any, Dict, List, Tuple
 
+from .observability import timed_engine
+
 from .ai_engine import (
     DEFAULT_TIMEOUT_SECONDS,
     _http_post_json,
     _strip_json_fences,
     _utc_now,
+    _valid_rubric,
     gemini_auth_headers,
     gemini_generate_url,
     run_llm_chain_text,
@@ -459,6 +462,7 @@ def _fallback_interviewer_reply(
     }
 
 
+@timed_engine("interview_turn", interview_turn=True)
 def run_interview_turn(payload: Dict[str, Any]) -> Dict[str, Any]:
     """Run one realistic spoken turn of a live hiring interview via Cloud LLM APIs."""
     module = str(payload.get("module", "motion"))
@@ -468,7 +472,8 @@ def run_interview_turn(payload: Dict[str, Any]) -> Dict[str, Any]:
     stages = INTERVIEW_STAGES[mode]
     work_priority = str(payload.get("work_priority", "Remote-First")).strip() or "Remote-First"
     company_vibe = str(payload.get("company_vibe", "High-Growth Creative Tech Studio")).strip()
-    transcript = payload.get("transcript") or []
+    raw_transcript = payload.get("transcript")
+    transcript = [t for t in raw_transcript if isinstance(t, dict)] if isinstance(raw_transcript, list) else []
     candidate_turns = [t for t in transcript if t.get("role") == "candidate"]
     is_start = len(transcript) == 0
 
@@ -565,12 +570,14 @@ def _sanitize_coaching_items(val: Any) -> List[Dict[str, str]]:
     return out
 
 
+@timed_engine("interview_grade")
 def grade_full_interview(payload: Dict[str, Any]) -> Dict[str, Any]:
     """Grade a complete start-to-end spoken interview transcript out of 100 via Cloud LLM."""
     module = str(payload.get("module", "motion"))
     mode = str(payload.get("mode", "full_loop"))
     work_priority = str(payload.get("work_priority", "Remote-First"))
-    transcript = payload.get("transcript") or []
+    raw_transcript = payload.get("transcript")
+    transcript = [t for t in raw_transcript if isinstance(t, dict)] if isinstance(raw_transcript, list) else []
     role_title = "Motion & Paid-Ad Designer" if module == "motion" else "Creative Developer"
 
     formatted_lines: List[str] = []
@@ -618,7 +625,7 @@ def grade_full_interview(payload: Dict[str, Any]) -> Dict[str, Any]:
         try:
             parsed = json.loads(_strip_json_fences(raw))
             rb = parsed.get("rubric_breakdown")
-            if isinstance(rb, list) and len(rb) == len(INTERVIEW_RUBRIC_SPEC):
+            if _valid_rubric(rb, len(INTERVIEW_RUBRIC_SPEC)):
                 cleaned_rb = []
                 total = 0
                 for idx, (cid, clabel, cmax) in enumerate(INTERVIEW_RUBRIC_SPEC):

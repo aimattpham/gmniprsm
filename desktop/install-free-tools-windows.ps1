@@ -11,12 +11,12 @@ Write-Host "Checking which free apps are already installed (skipping existing on
 Write-Host ""
 
 $packages = @(
-  @{ Name = "Visual Studio Code (Free Code Editor)"; Id = "Microsoft.VisualStudioCode"; Cmd = "code"; Path = "$env:LOCALAPPDATA\Programs\Microsoft VS Code\Code.exe" },
-  @{ Name = "Node.js LTS (Free React / Next.js Engine)"; Id = "OpenJS.NodeJS.LTS"; Cmd = "node"; Path = "$env:ProgramFiles\nodejs\node.exe" },
-  @{ Name = "Git (Free Version Control)"; Id = "Git.Git"; Cmd = "git"; Path = "$env:ProgramFiles\Git\cmd\git.exe" },
-  @{ Name = "GitHub Desktop (Free 2-Click Code Uploads)"; Id = "GitHub.GitHubDesktop"; Cmd = ""; Path = "$env:LOCALAPPDATA\GitHubDesktop\GitHubDesktop.exe" },
-  @{ Name = "Blender (Free 3D Modeling / GLB)"; Id = "BlenderFoundation.Blender"; Cmd = "blender"; Path = "$env:ProgramFiles\Blender Foundation" },
-  @{ Name = "Figma Desktop (Free UI & Ad Design)"; Id = "Figma.Figma"; Cmd = ""; Path = "$env:LOCALAPPDATA\Figma\Figma.exe" }
+  @{ Name = "Visual Studio Code (Free Code Editor)"; Id = "Microsoft.VisualStudioCode"; Cmd = "code"; Paths = @("$env:LOCALAPPDATA\Programs\Microsoft VS Code\Code.exe") },
+  @{ Name = "Node.js LTS (Free React / Next.js Engine)"; Id = "OpenJS.NodeJS.LTS"; Cmd = "node"; Paths = @("$env:ProgramFiles\nodejs\node.exe") },
+  @{ Name = "Git (Free Version Control)"; Id = "Git.Git"; Cmd = "git"; Paths = @("$env:ProgramFiles\Git\cmd\git.exe") },
+  @{ Name = "GitHub Desktop (Free 2-Click Code Uploads)"; Id = "GitHub.GitHubDesktop"; Cmd = ""; Paths = @("$env:LOCALAPPDATA\GitHubDesktop\GitHubDesktop.exe") },
+  @{ Name = "Blender (Free 3D Modeling / GLB)"; Id = "BlenderFoundation.Blender"; Cmd = "blender"; Paths = @("$env:ProgramFiles\Blender Foundation", "D:\Program Files\Blender Foundation", "${env:ProgramFiles(x86)}\Steam\steamapps\common\Blender", "D:\SteamLibrary\steamapps\common\Blender", "D:\Steam\steamapps\common\Blender", "D:\Blender") },
+  @{ Name = "Figma Desktop (Free UI & Ad Design)"; Id = "Figma.Figma"; Cmd = ""; Paths = @("$env:LOCALAPPDATA\Figma\Figma.exe") }
 )
 
 if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
@@ -35,9 +35,16 @@ foreach ($pkg in $packages) {
   $alreadyThere = $false
   if ($pkg.Cmd -and (Get-Command $pkg.Cmd -ErrorAction SilentlyContinue)) {
     $alreadyThere = $true
-  } elseif ($pkg.Path -and (Test-Path $pkg.Path)) {
-    $alreadyThere = $true
-  } else {
+  }
+  if (-not $alreadyThere -and $pkg.Paths) {
+    foreach ($p in $pkg.Paths) {
+      if ($p -and (Test-Path $p)) {
+        $alreadyThere = $true
+        break
+      }
+    }
+  }
+  if (-not $alreadyThere) {
     $wingetCheck = winget list --id $pkg.Id -e 2>$null
     if ($wingetCheck -match [regex]::Escape($pkg.Id)) {
       $alreadyThere = $true
@@ -59,8 +66,8 @@ Write-Host "Smart check complete: $installedCount newly installed, $skippedCount
 Write-Host ""
 
 $proto = "https:" + "//"
-$hasDavinci = Test-Path "$env:ProgramFiles\Blackmagic Design\DaVinci Resolve"
-$hasCavalry = (Test-Path "$env:ProgramFiles\Cavalry") -or (Test-Path "$env:LOCALAPPDATA\Programs\Cavalry")
+$hasDavinci = (Test-Path "$env:ProgramFiles\Blackmagic Design\DaVinci Resolve") -or (Test-Path "D:\Program Files\Blackmagic Design\DaVinci Resolve")
+$hasCavalry = (Test-Path "$env:ProgramFiles\Cavalry") -or (Test-Path "$env:LOCALAPPDATA\Programs\Cavalry") -or (Test-Path "D:\Program Files\Cavalry") -or (Test-Path "D:\Cavalry")
 
 if (-not $hasDavinci) {
   Write-Host "-> DaVinci Resolve Free not detected yet. Opening official free download page..." -ForegroundColor Yellow

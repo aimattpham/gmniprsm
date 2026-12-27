@@ -13,11 +13,15 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from .observability import record_provider_call, timed_engine
+
 
 # ---------------------------------------------------------------------------
 # Zero-dependency .env loader (loads backend/.env automatically on startup)
 # ---------------------------------------------------------------------------
 def _load_dotenv() -> None:
+    if (os.environ.get("GMNI_DISABLE_DOTENV") or "").lower() in ("1", "true", "yes"):
+        return
     env_path = Path(__file__).resolve().parent.parent / ".env"
     if not env_path.is_file():
         return
@@ -120,6 +124,15 @@ class ProviderFailoverError(Exception):
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 DEFAULT_TIMEOUT_SECONDS = 20
 LOCAL_TIMEOUT_SECONDS = 3
+
+
+def _valid_rubric(items: Any, expected: int) -> bool:
+    if not isinstance(items, list) or len(items) != expected:
+        return False
+    try:
+        return all(isinstance(item, dict) and ("score" not in item or int(item["score"]) == float(item["score"])) for item in items)
+    except (ValueError, TypeError, OverflowError):
+        return False
 
 
 def _strip_json_fences(raw_text: str) -> str:
@@ -429,6 +442,8 @@ def run_llm_chain_text(
         t0 = time.perf_counter()
         try:
             raw = caller(messages, cred, json_mode)
+            record_provider_call(provider_name, "ok" if raw and raw.strip() else "empty",
+                                 time.perf_counter() - t0, messages, raw or "")
             if raw and raw.strip():
                 attempts.append({
                     "provider": provider_name,
@@ -437,6 +452,7 @@ def run_llm_chain_text(
                 })
                 return raw.strip(), provider_name, attempts
         except Exception as exc:
+            record_provider_call(provider_name, "error", time.perf_counter() - t0, messages, "")
             attempts.append({
                 "provider": provider_name,
                 "status": "failover",
@@ -496,6 +512,7 @@ _PROVIDER_LABELS: Dict[str, str] = {
 }
 
 
+@timed_engine("chat_prism_sensei")
 def chat_prism_sensei(payload: Dict[str, Any]) -> Dict[str, Any]:
     module = str(payload.get("module", "motion"))
     active_view = str(payload.get("active_view", "overview"))
@@ -604,6 +621,7 @@ def chat_prism_sensei(payload: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+@timed_engine("grade_submission")
 def grade_submission(module: str, payload: Dict[str, Any], version: int) -> Dict[str, Any]:
     spec = MOTION_RUBRIC_SPEC if module == "motion" else CREATIVE_DEV_RUBRIC_SPEC
     notes = (payload.get("notes") or "").strip()
@@ -635,8 +653,7 @@ def grade_submission(module: str, payload: Dict[str, Any], version: int) -> Dict
     llm_result, provider_used = _call_optional_llm(llm_prompt)
     if (
         llm_result
-        and isinstance(llm_result.get("rubric_breakdown"), list)
-        and len(llm_result["rubric_breakdown"]) == len(spec)
+        and _valid_rubric(llm_result.get("rubric_breakdown"), len(spec))
     ):
         total = 0
         cleaned_breakdown = []
@@ -840,6 +857,7 @@ def grade_submission(module: str, payload: Dict[str, Any], version: int) -> Dict
     }
 
 
+@timed_engine("build_case_study")
 def build_case_study(module: str, project_title: str, raw_ramble: str) -> Dict[str, Any]:
     prompt = (
         f"Act as a Principal Creative Director interviewing a {'Motion Designer' if module == 'motion' else 'Creative Developer'}. "
@@ -905,6 +923,7 @@ def build_case_study(module: str, project_title: str, raw_ramble: str) -> Dict[s
     }
 
 
+@timed_engine("answer_tutor")
 def answer_tutor(module: str, lesson_title: str, question: str, context_summary: str = "") -> Dict[str, Any]:
     prompt = (
         f"You are Prism Sensei, an elite, beginner-friendly mentor for {'Motion & Paid-Ad Designers' if module == 'motion' else 'Creative Developers'}.\n"
@@ -1005,6 +1024,7 @@ def _try_gemini_vision_json(prompt: str, image_base64: Optional[str]) -> Optiona
         return None
 
 
+@timed_engine("grade_exercise_proof")
 def grade_exercise_proof(payload: Dict[str, Any]) -> Dict[str, Any]:
     module = str(payload.get("module", "motion"))
     lesson_title = str(payload.get("lesson_title", "Studio Lesson"))
