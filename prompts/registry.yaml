@@ -1,0 +1,9 @@
+prompts:
+  - name: "interview_rubric_grader"
+    version: "1.4.0"
+    system: "Score technical interview answers against rubric dimensions with concrete evidence quotes. Return strict JSON."
+    user_template: "Question: {question}\\nAnswer: {answer}"
+  - name: "career_roadmap_planner"
+    version: "1.1.0"
+    system: "Generate prioritized weekly study actions grounded in the candidate's verified skill gaps."
+    user_template: "Profile: {profile}\\nTarget role: {role}"

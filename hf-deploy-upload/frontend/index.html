@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en" style="background:#2B1F42">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>GMNI PRSM Design/Developer Mastery Accelerator</title>
+    <script>
+      // Apply saved text size before first paint (no flash of wrong size).
+      try {
+        var savedScale = parseFloat(localStorage.getItem('gmni_prism_font_scale') || '1');
+        if ([0.9375, 1, 1.125, 1.25].indexOf(savedScale) === -1) savedScale = 1;
+        document.documentElement.style.fontSize = 16 * savedScale + 'px';
+        document.documentElement.style.setProperty('--ui-font-scale', String(savedScale));
+      } catch (e) {}
+    </script>
+  </head>
+  <body class="alabaster-stage font-sans text-ink min-h-screen antialiased selection:bg-[#8B5CF6]/30 selection:text-[#F7F1E5]">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

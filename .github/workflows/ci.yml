@@ -21,6 +21,8 @@ jobs:
         run: python -m pytest -q evals
       - name: Offline evaluation gate
         run: python3 evals/run.py --offline --ci-gate
+      - name: Retrieval search evaluation gate
+        run: python3 evals/retrieval_eval.py
   frontend:
     runs-on: ubuntu-latest
     defaults:

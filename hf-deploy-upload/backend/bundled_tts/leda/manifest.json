@@ -1,0 +1,12 @@
+{
+  "cache_key_version": "v6_leda_pocket_local",
+  "voice": "pocket_tts_leda_local",
+  "provider_label": "gemini_leda_bundled",
+  "format": "mp3",
+  "total_expected_clips": 2345,
+  "baked_clips": 0,
+  "remaining_clips": 2345,
+  "total_bytes": 0,
+  "total_mb": 0.0,
+  "updated_at": "2026-12-24T19:51:00-08:00"
+}

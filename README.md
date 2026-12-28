@@ -73,3 +73,9 @@ npm ci
 npm run build
 node --test tests/lessonVideoBriefings.test.mjs
 ```
+## Production AI Engineering & Architecture
+
+- **AI Execution Harness (`backend/app/ai_harness.py`, `prompts/registry.yaml`)**: Versioned prompt registry with SHA-256 fingerprints and XML injection boundaries, LRU cosine semantic cache, per-actor USD token budget guardrails, and bounded retry/timeout/tool-call execution (`backend/tests/test_ai_harness.py`).
+- **Search & Golden Evaluation Gates (`evals/run.py`, `evals/retrieval_eval.py`, `.github/workflows/ci.yml`)**: Automated offline golden evals and BM25 retrieval regression gate (`Recall@5`, `MRR`, `NDCG@5`) enforced in CI.
+- **Infrastructure & GPU Serving (`infra/terraform/`, `k8s/`, `infra/vllm/`)**: AWS ECS Fargate Terraform IaC, Kubernetes Deployment/Service/HPA manifests, and vLLM OpenAI-compatible GPU serving with prefix caching.
+- **Database, E2E & Architecture (`backend/alembic/`, `e2e/`, `docs/ADR.md`)**: Alembic database migrations, Playwright smoke tests, and Architecture Decision Records.
